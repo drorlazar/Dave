@@ -2,6 +2,7 @@
 
 import { listFiles, listFilesRecursive, listGDriveSpecial, getGDriveClient } from './CloudStorageProvider.js';
 import { CredentialStore } from './CredentialStore.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 // Map file extensions to Font Awesome icons
 const FILE_TYPE_ICONS = {
@@ -276,10 +277,10 @@ export class CloudBrowserModal {
         const initial = (account.name || account.email || '?')[0].toUpperCase();
         pill.innerHTML = `
           ${account.picture
-            ? `<img class="gdrive-account-avatar" src="${account.picture}" alt="" referrerpolicy="no-referrer">`
-            : `<span class="gdrive-account-avatar gdrive-account-initial">${initial}</span>`
+            ? `<img class="gdrive-account-avatar" src="${escapeHtml(account.picture)}" alt="" referrerpolicy="no-referrer">`
+            : `<span class="gdrive-account-avatar gdrive-account-initial">${escapeHtml(initial)}</span>`
           }
-          <span class="gdrive-account-name">${account.name || account.email}</span>
+          <span class="gdrive-account-name">${escapeHtml(account.name || account.email)}</span>
         `;
         pill.addEventListener('click', () => {
           client.setActiveAccount(account.email);
@@ -343,7 +344,7 @@ export class CloudBrowserModal {
         item.className = 'cloud-item cloud-folder-item';
         item.innerHTML = `
           <i class="fa fa-folder cloud-folder-icon"></i>
-          <span class="cloud-item-name">${folder.name}</span>
+          <span class="cloud-item-name">${escapeHtml(folder.name)}</span>
           <i class="fa fa-chevron-right cloud-item-arrow"></i>
         `;
         item.addEventListener('click', () => this.navigateToFolder(folder));
@@ -358,7 +359,7 @@ export class CloudBrowserModal {
         const size = formatSize(file.size);
         item.innerHTML = `
           <i class="fa ${icon} cloud-file-icon" style="color:${iconColor}"></i>
-          <span class="cloud-item-name">${file.name}</span>
+          <span class="cloud-item-name">${escapeHtml(file.name)}</span>
           ${size ? `<span class="cloud-item-size">${size}</span>` : ''}
         `;
         listEl.appendChild(item);
@@ -377,7 +378,7 @@ export class CloudBrowserModal {
 
       this.updateBreadcrumb();
     } catch (error) {
-      listEl.innerHTML = `<div class="cloud-error"><i class="fa fa-exclamation-triangle"></i> ${error.message}</div>`;
+      listEl.innerHTML = `<div class="cloud-error"><i class="fa fa-exclamation-triangle"></i> ${escapeHtml(error.message)}</div>`;
       console.error('Cloud browser error:', error);
     }
   }
@@ -404,7 +405,7 @@ export class CloudBrowserModal {
       const item = document.createElement('span');
       item.className = 'cloud-breadcrumb-item';
       if (crumb.isHome) {
-        item.innerHTML = `<i class="fab fa-google-drive"></i> ${crumb.name}`;
+        item.innerHTML = `<i class="fab fa-google-drive"></i> ${escapeHtml(crumb.name)}`;
       } else {
         item.textContent = crumb.name;
       }
@@ -468,7 +469,7 @@ export class CloudBrowserModal {
         item.className = 'cloud-item cloud-folder-item';
         item.innerHTML = `
           <i class="fa fa-folder cloud-folder-icon"></i>
-          <span class="cloud-item-name">${folder.name}</span>
+          <span class="cloud-item-name">${escapeHtml(folder.name)}</span>
           <i class="fa fa-chevron-right cloud-item-arrow"></i>
         `;
         item.addEventListener('click', () => this.navigateToFolder(folder));
@@ -484,7 +485,7 @@ export class CloudBrowserModal {
         const size = formatSize(file.size);
         item.innerHTML = `
           <i class="fa ${icon} cloud-file-icon" style="color:${iconColor}"></i>
-          <span class="cloud-item-name">${file.name}</span>
+          <span class="cloud-item-name">${escapeHtml(file.name)}</span>
           ${size ? `<span class="cloud-item-size">${size}</span>` : ''}
         `;
         listEl.appendChild(item);
@@ -505,7 +506,7 @@ export class CloudBrowserModal {
 
       this.updateBreadcrumb();
     } catch (error) {
-      listEl.innerHTML = `<div class="cloud-error"><i class="fa fa-exclamation-triangle"></i> ${error.message}</div>`;
+      listEl.innerHTML = `<div class="cloud-error"><i class="fa fa-exclamation-triangle"></i> ${escapeHtml(error.message)}</div>`;
       console.error('Cloud browser error:', error);
     }
   }
@@ -539,10 +540,10 @@ export class CloudBrowserModal {
       item.innerHTML = `
         <i class="fab fa-aws cloud-section-icon" style="color:#ff9900"></i>
         <span class="cloud-item-name">
-          ${profile.label || profile.bucket}
+          ${escapeHtml(profile.label || profile.bucket)}
           ${isDefault ? '<span style="font-size:0.7rem;color:#ff9900;margin-left:6px">Default</span>' : ''}
         </span>
-        <span class="cloud-item-size">${profile.region} &middot; ${profile.bucket}</span>
+        <span class="cloud-item-size">${escapeHtml(profile.region)} &middot; ${escapeHtml(profile.bucket)}</span>
         <i class="fa fa-chevron-right cloud-item-arrow"></i>
       `;
       item.addEventListener('click', () => {

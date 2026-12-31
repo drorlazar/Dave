@@ -1,4 +1,5 @@
 // errorHandler.js - Centralized error handling system
+import { escapeHtml } from './escapeHtml.js';
 
 export class ErrorHandler {
   constructor() {
@@ -103,7 +104,7 @@ export class ErrorHandler {
     notification.className = `error-notification ${severity}`;
     notification.innerHTML = `
       <i class="fa fa-${severity === 'error' ? 'exclamation-circle' : 'exclamation-triangle'}"></i>
-      <span class="error-message">${message}</span>
+      <span class="error-message">${escapeHtml(message)}</span>
       <button class="error-close">&times;</button>
     `;
 

@@ -1,6 +1,6 @@
 # Config Directory
 
-This directory was used by the server-side cloud storage proxy (optional).
+This directory was used by the server-side cloud storage proxy, which was removed on 2026-12-31. Nothing reads it any more.
 
 ## Current Approach
 
@@ -8,10 +8,10 @@ Cloud storage credentials are now stored in the **browser's local storage** and 
 
 See [docs/CLOUD_STORAGE.md](../docs/CLOUD_STORAGE.md) for setup instructions.
 
-## Legacy Server Files (optional)
+## Leftover Files
 
-If you run DAVE with `node scripts/server.cjs`, this directory may contain:
+If you used the old proxy, this directory may still contain:
 - `gdrive-credentials.json` - Google OAuth client credentials
 - `gdrive-tokens.json` - Auto-generated after Google Drive login
 
-These files are gitignored and will not be committed.
+These files are gitignored and will not be committed. You can delete them.

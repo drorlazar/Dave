@@ -14,7 +14,7 @@
  * If Photopea can't be framed / fails, we degrade to opening it in a new tab.
  */
 
-import * as CloudStorage from '../cloud/CloudStorageProvider.js';
+import { readAssetBlob } from '../core/asset.js';
 
 const PHOTOPEA_URL = 'https://www.photopea.com';
 // Bare www.photopea.com now shows a marketing landing page inside an iframe. Passing
@@ -51,7 +51,7 @@ class PhotopeaPanel {
 
     let buffer;
     try {
-      const blob = await this._getBlob(model);
+      const blob = await readAssetBlob(model);
       buffer = await blob.arrayBuffer();
     } catch (err) {
       console.error('[photopea] could not read image bytes:', err);
@@ -138,27 +138,6 @@ class PhotopeaPanel {
       console.error('[photopea] inject failed:', err);
       this._setStatus('Could not auto-load — drag the file into Photopea, or open it in a tab.');
     }
-  }
-
-  /**
-   * Resolve the image to a Blob. Local drag-dropped files already carry a
-   * Blob (model.file); everything else is fetched from its URL (Dave's server
-   * sends permissive CORS, S3/GDrive resolve to fetchable URLs).
-   */
-  async _getBlob(model) {
-    if (model.file instanceof Blob) return model.file;
-
-    let url = null;
-    if (model.remoteUrl) {
-      url = model.remoteUrl;
-    } else if (model.source === 's3' || model.source === 'gdrive') {
-      url = await CloudStorage.getFileUrl(model);
-    }
-    if (!url) throw new Error('no fetchable image source on model');
-
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error(`fetch failed: HTTP ${resp.status}`);
-    return await resp.blob();
   }
 
   _fallbackToTab(message) {

@@ -2,6 +2,7 @@
 
 import { BaseAssetHandler } from './BaseAssetHandler.js';
 import { memoryManager } from '../utils/memoryManager.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 // Lazy loader for FBXViewer - avoids pulling in Three.js (~800KB) at startup
 let _FBXViewer = null;
@@ -182,7 +183,7 @@ export class Model3DHandler extends BaseAssetHandler {
       <i class="fa fa-cube fa-3x"></i>
       <h2>${model.subtype?.toUpperCase() || model.type.toUpperCase()} Format</h2>
       <p>Direct preview for ${model.subtype || model.type} files is coming soon!</p>
-      <p>File: ${model.name}</p>
+      <p>File: ${escapeHtml(model.name)}</p>
       <button onclick="window.open('${fileUrl}', '_blank')" class="download-btn">
         <i class="fa fa-download"></i> Download File
       </button>

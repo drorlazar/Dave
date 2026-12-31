@@ -219,31 +219,7 @@ export class ImageExport {
 
   _renderToCanvas() {
     const { w, h } = this._getTargetDimensions();
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-
-    const rot = this.viewer.rotation;
-    if (rot) {
-      ctx.translate(w / 2, h / 2);
-      ctx.rotate((rot * Math.PI) / 180);
-      if (rot === 90 || rot === 270) {
-        ctx.drawImage(this.viewer.img, -h / 2, -w / 2, h, w);
-      } else {
-        ctx.drawImage(this.viewer.img, -w / 2, -h / 2, w, h);
-      }
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-    } else {
-      ctx.drawImage(this.viewer.img, 0, 0, w, h);
-    }
-
-    // Bake annotations
-    if (this.includeAnnotations && this.viewer._annotationModule?.hasAnnotations()) {
-      this.viewer._annotationModule.renderToCanvas(canvas, w, h);
-    }
-
-    return canvas;
+    return this.viewer.renderToCanvas(w, h, { annotations: this.includeAnnotations });
   }
 
   _getMime() {
@@ -253,13 +229,16 @@ export class ImageExport {
 
   async download() {
     const canvas = this._renderToCanvas();
+    // Encoding takes a while; another picture may be open by the time it is done
+    const markSaved = this.includeAnnotations ? this.viewer._annotationModule?.savePoint() : null;
+    const baseName = this.viewer.model.name.replace(/\.[^.]+$/, '');
     const mime = this._getMime();
     const qualityArg = this.format === 'png' ? undefined : this.quality;
 
     canvas.toBlob((blob) => {
+      if (!blob) { this.viewer._showNotification('Failed to export'); return; } // no picture, or too big for the browser
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const baseName = this.viewer.model.name.replace(/\.[^.]+$/, '');
       const ext = this.format === 'jpg' ? 'jpg' : this.format;
       a.download = `${baseName}_export.${ext}`;
       a.href = url;
@@ -267,6 +246,7 @@ export class ImageExport {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      markSaved?.();
       this.viewer._showNotification(`Exported as ${ext.toUpperCase()}`);
     }, mime, qualityArg);
   }
@@ -274,8 +254,10 @@ export class ImageExport {
   async copyToClipboard() {
     try {
       const canvas = this._renderToCanvas();
+      const markSaved = this.includeAnnotations ? this.viewer._annotationModule?.savePoint() : null;
       const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      markSaved?.();
       this.viewer._showNotification('Copied to clipboard');
     } catch (err) {
       console.error('Clipboard copy failed:', err);

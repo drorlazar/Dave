@@ -85,4 +85,4 @@ npm run test:report         # View HTML test report
 - No linting or formatting tools configured
 - Server runs on port 7777 by default
 - Tests run the server on port 8080 (Playwright starts it)
-- No package.json at root (dependencies via CDN)
+- Root package.json is only for the dev server (express, dotenv); the app itself loads its dependencies from CDN

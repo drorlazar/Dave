@@ -8,6 +8,7 @@ import {
 } from '../core/asset_loading.js';
 import { getCurrentPage } from '../core/ui.js';
 import { debounce } from '../utils/debounce.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 // Tree panel state
 let isTreeVisible = false;
@@ -140,14 +141,14 @@ function renderHistoryList() {
     const path = entry.path || entry.name;
     const showPath = path && path !== entry.name;
     return `
-    <button class="tree-history-item" data-id="${entry.id}" title="${path}">
+    <button class="tree-history-item" data-id="${escapeHtml(entry.id)}" title="${escapeHtml(path)}">
       <i class="fa fa-folder"></i>
       <div class="tree-history-item-info">
-        <span class="tree-history-item-name">${entry.name}</span>
-        ${showPath ? `<span class="tree-history-item-path">${path}</span>` : ''}
+        <span class="tree-history-item-name">${escapeHtml(entry.name)}</span>
+        ${showPath ? `<span class="tree-history-item-path">${escapeHtml(path)}</span>` : ''}
         <span class="tree-history-item-time">${formatRelativeTime(entry.timestamp)}</span>
       </div>
-      <span class="tree-history-item-remove" data-remove-id="${entry.id}" title="Remove from history">
+      <span class="tree-history-item-remove" data-remove-id="${escapeHtml(entry.id)}" title="Remove from history">
         <i class="fa fa-times"></i>
       </span>
     </button>
@@ -1192,7 +1193,7 @@ async function loadFilesFromSelectedFolder(folder) {
         console.error("Error loading files from selected folder:", error);
         const vc = document.getElementById('viewerContainer');
         if (vc) {
-            vc.innerHTML = `<div class='error-message'>Error loading files: ${error.message}</div>`;
+            vc.innerHTML = `<div class='error-message'>Error loading files: ${escapeHtml(error.message)}</div>`;
         }
         alert(`Error: ${error.message}\n\nFailed to load files from folder.`);
     }

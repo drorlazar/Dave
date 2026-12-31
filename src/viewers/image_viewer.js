@@ -5,6 +5,8 @@
  */
 
 import { photopeaPanel } from './photopea_panel.js';
+import { resolveAssetUrl } from '../core/asset.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 class ImageViewer {
   constructor() {
@@ -12,6 +14,9 @@ class ImageViewer {
     this.model = null;
     this.img = null;
     this.fileUrl = null;
+    this._request = 0;             // newest navigate; older ones give up
+    this._opening = null;          // the open() in progress or shown; null once closed
+    this._releaseUrl = () => {};   // frees the URL of an image opened by navigate()
     this.scale = 1;       // CSS scale: 1 = fit (object-fit:contain handles it)
     this.translateX = 0;
     this.translateY = 0;
@@ -76,6 +81,8 @@ class ImageViewer {
     this.filteredFiles = filteredFiles;
     this.currentIndex = currentIndex;
     this.isOpen = true;
+    this._request++;
+    const opening = this._opening = {};
     this.scale = 1;
     this.translateX = 0;
     this.translateY = 0;
@@ -92,24 +99,36 @@ class ImageViewer {
     // Create image
     this.viewer.innerHTML = '';
     this.img = document.createElement('img');
-    this.img.src = fileUrl;
+    this._setImageSource(fileUrl);
     this.img.draggable = false;
     this.viewer.appendChild(this.img);
+    if (this._annotationModule) {
+      this._annotationModule.attach();
+      this._annotationModule.switchTo(model);
+    }
+    this.naturalWidth = this.naturalHeight = 0;
 
-    // Wait for image load to get natural dimensions
+    // Listen from the start, so stepping on or closing works during a slow load.
+    // The toolbar appears once there is something to say about the picture.
+    if (!this.toolbar) {
+      this._createToolbar();
+      this.toolbar.style.display = 'none';
+    }
+    this._bindEvents();
+
+    // Wait for image load to get natural dimensions. The user may close the viewer
+    // meanwhile, or step on, in which case this waits for the picture they went to.
     await this._waitForImageLoad(this.img);
+    if (this._opening !== opening) return;
     this.naturalWidth = this.img.naturalWidth;
     this.naturalHeight = this.img.naturalHeight;
 
-    // Create toolbar if not exists
-    if (!this.toolbar) {
-      this._createToolbar();
-    }
     this.toolbar.style.display = 'flex';
 
     // Wait one frame so the CSS overrides (.iv-fullscreen) take effect
     // and the viewer container reflows to its full size
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (this._opening !== opening) return;
 
     // Calculate fit scale and start at fit
     this._zoomToFit(false);
@@ -119,9 +138,6 @@ class ImageViewer {
     this._updateFileInfo();
     this._updateZoomUI();
 
-    // Bind events
-    this._bindEvents();
-
     // Show chrome and start auto-hide
     this._showChrome();
     this._startAutoHideTimer();
@@ -130,9 +146,13 @@ class ImageViewer {
   close() {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this._opening = null;
 
     // Close sub-panels
     this._closeAllPanels();
+
+    // Put the marks away while the picture is still here
+    this._annotationModule?.switchTo(null);
 
     // Deactivate annotation
     if (this.isAnnotationMode) {
@@ -156,6 +176,8 @@ class ImageViewer {
     clearTimeout(this.autoHideTimer);
 
     // Clear image ref
+    this._releaseUrl();
+    this._releaseUrl = () => {};
     this.img = null;
     this.model = null;
   }
@@ -164,62 +186,69 @@ class ImageViewer {
   //  NAVIGATION (in-place swap)
   // ===========================================================
 
-  navigate(direction) {
+  async navigate(direction) {
     const newIndex = direction === 'prev' ? this.currentIndex - 1 : this.currentIndex + 1;
     if (newIndex < 0 || newIndex >= this.filteredFiles.length) return;
 
     this.currentIndex = newIndex;
     const nextModel = this.filteredFiles[newIndex];
 
-    // We need a file URL for the next image
-    this._loadFileUrl(nextModel).then(url => {
-      // Revoke old URL if it was a blob
-      // (The cleanup is handled by asset_loading.js's cleanup callback)
+    // Reading may take a while. If the user has moved on or closed by then, drop it.
+    const request = ++this._request;
+    const isCurrent = () => this.isOpen && request === this._request;
 
-      this.model = nextModel;
-      this.fileUrl = url;
-      this.scale = 1;
-      this.translateX = 0;
-      this.translateY = 0;
-      this.rotation = 0;
+    let source;
+    try {
+      source = await resolveAssetUrl(nextModel);
+    } catch (error) {
+      console.error(`Could not open ${nextModel.name}:`, error);
+      if (isCurrent()) this._showNotification(`Could not open ${nextModel.name}`);
+      source = { url: '', release: () => {} };
+    }
+    if (!isCurrent()) { source.release(); return; }
 
-      // Swap image src
-      this.img.src = url;
-      this._waitForImageLoad(this.img).then(() => {
-        this.naturalWidth = this.img.naturalWidth;
-        this.naturalHeight = this.img.naturalHeight;
-        this._zoomToFit(false);
-        this._updateNavCounter();
-        this._updateFileInfo();
-        this._updateZoomUI();
-        this._updateMiniMap();
+    // The first image's URL belongs to asset_loading.js; the ones opened here are ours
+    this._releaseUrl();
+    this._releaseUrl = source.release;
 
-        // Clear annotations for new image
-        if (this._annotationModule) {
-          this._annotationModule.clearAll();
-        }
-      });
+    this._annotationModule?.switchTo(nextModel);
+    this.naturalWidth = this.naturalHeight = 0;
 
-      // Update the external reference so exitFullscreen works
-      const ext = window._ivExternalRef;
-      if (ext) {
-        ext.fileName = nextModel.name;
-        ext.element = this.img;
-      }
-    });
+    this.model = nextModel;
+    this.fileUrl = source.url;
+    this.scale = 1;
+    this.translateX = 0;
+    this.translateY = 0;
+    this.rotation = 0;
+
+    // Update the external reference so exitFullscreen works
+    const ext = window._ivExternalRef;
+    if (ext) {
+      ext.fileName = nextModel.name;
+      ext.assetId = nextModel.id;
+      ext.asset = nextModel;
+      ext.element = this.img;
+    }
+
+    this._setImageSource(source.url);
+    await this._waitForImageLoad(this.img);
+    if (!isCurrent()) return;
+
+    this.naturalWidth = this.img.naturalWidth;
+    this.naturalHeight = this.img.naturalHeight;
+    this._zoomToFit(false);
+    this._updateNavCounter();
+    this._updateFileInfo();
+    this._updateZoomUI();
+    this._updateMiniMap();
   }
 
-  async _loadFileUrl(model) {
-    // For local files, create object URL from file handle
-    if (model.file) {
-      return URL.createObjectURL(model.file);
-    }
-    // For cloud files, use the URL directly
-    if (model.url) {
-      return model.url;
-    }
-    // Fallback
-    return model.fullPath || '';
+  // Agent files come from the helper, which is another origin when Dave runs on
+  // the live site. Without CORS mode the browser would refuse to export them.
+  _setImageSource(url) {
+    if (this.model.remoteUrl) this.img.crossOrigin = 'anonymous';
+    else this.img.removeAttribute('crossorigin');
+    this.img.src = url;
   }
 
   // ===========================================================
@@ -425,9 +454,7 @@ class ImageViewer {
     this.img.style.cursor = this.isDragging ? 'grabbing' : (!atFit ? 'grab' : 'default');
 
     // Keep annotation overlay in sync with image transform
-    if (this._annotationModule && this.isAnnotationMode) {
-      this._annotationModule._requestRedraw();
-    }
+    this._annotationModule?._requestRedraw();
   }
 
   _updateZoomUI() {
@@ -618,8 +645,8 @@ class ImageViewer {
   _updateMiniMap() {
     if (!this.isOpen || !this.img) return;
 
-    // Only show when zoomed beyond fit (scale=1 is fit)
-    if (this.scale <= 1.05) {
+    // Only show when zoomed beyond fit (scale=1 is fit), and once the picture is there
+    if (this.scale <= 1.05 || !this.naturalWidth) {
       this._hideMiniMap();
       return;
     }
@@ -713,6 +740,7 @@ class ImageViewer {
 
   _rotate() {
     this.rotation = (this.rotation + 90) % 360;
+    this._annotationModule?.rotateQuarter();
     this._zoomToFit(false);
   }
 
@@ -771,12 +799,12 @@ class ImageViewer {
     const ext = m.name.split('.').pop().toUpperCase();
 
     this.infoPanelEl.innerHTML = `
-      <div class="iv-info-row"><span>Filename</span><span title="${m.name}">${m.name}</span></div>
+      <div class="iv-info-row"><span>Filename</span><span title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span></div>
       <div class="iv-info-row"><span>Dimensions</span><span>${this.naturalWidth} x ${this.naturalHeight}</span></div>
       <div class="iv-info-row"><span>File Size</span><span>${this._formatSize(fsSize)}</span></div>
-      <div class="iv-info-row"><span>Format</span><span>${ext}</span></div>
+      <div class="iv-info-row"><span>Format</span><span>${escapeHtml(ext)}</span></div>
       <div class="iv-info-row"><span>Modified</span><span>${dateStr}</span></div>
-      <div class="iv-info-row"><span>Path</span><span title="${m.fullPath || ''}">${m.fullPath || '-'}</span></div>
+      <div class="iv-info-row"><span>Path</span><span title="${escapeHtml(m.fullPath)}">${escapeHtml(m.fullPath || '-')}</span></div>
     `;
   }
 
@@ -828,6 +856,7 @@ class ImageViewer {
       const { ImageAnnotation } = await import('./image_annotation.js');
       this._annotationModule = new ImageAnnotation(this);
       this._annotationModule.init();
+      this._annotationModule.switchTo(this.model);
     }
     this.isAnnotationMode = true;
     this._annotationModule.activate();
@@ -963,21 +992,35 @@ class ImageViewer {
   //  CLIPBOARD
   // ===========================================================
 
+  /**
+   * The picture as seen: rotated, with its marks.
+   * @param {number} w - Width after rotation
+   * @param {number} h - Height after rotation
+   */
+  renderToCanvas(w, h, { annotations = true } = {}) {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const [drawW, drawH] = this.rotation % 180 ? [h, w] : [w, h];
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate((this.rotation * Math.PI) / 180);
+    ctx.drawImage(this.img, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (annotations) this._annotationModule?.renderToCanvas(canvas, w, h);
+    return canvas;
+  }
+
   async _copyToClipboard() {
     if (!this.img) return;
     try {
-      const canvas = document.createElement('canvas');
-      canvas.width = this.naturalWidth;
-      canvas.height = this.naturalHeight;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(this.img, 0, 0);
-
-      if (this._annotationModule?.hasAnnotations()) {
-        this._annotationModule.renderToCanvas(canvas, this.naturalWidth, this.naturalHeight);
-      }
-
+      const size = [this.naturalWidth, this.naturalHeight];
+      if (this.rotation % 180) size.reverse();
+      const canvas = this.renderToCanvas(...size);
+      const markSaved = this._annotationModule?.savePoint();
       const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      markSaved?.();
       this._showNotification('Copied to clipboard');
     } catch (err) {
       console.error('Clipboard copy failed:', err);
@@ -1023,9 +1066,7 @@ class ImageViewer {
     // Just update minimap and zoom UI (percentage display may change).
     this._updateZoomUI();
     this._updateMiniMap();
-    if (this._annotationModule && this.isAnnotationMode) {
-      this._annotationModule._resizeCanvas();
-    }
+    this._annotationModule?._resizeCanvas();
   }
 
   // ===========================================================
@@ -1066,8 +1107,9 @@ class ImageViewer {
       if (img.complete && img.naturalWidth > 0) {
         resolve();
       } else {
-        img.onload = () => resolve();
-        img.onerror = () => resolve(); // Resolve even on error to avoid hanging
+        // Listeners, not onload: open() and navigate() may both be waiting
+        img.addEventListener('load', resolve, { once: true });
+        img.addEventListener('error', resolve, { once: true }); // Resolve even on error to avoid hanging
       }
     });
   }

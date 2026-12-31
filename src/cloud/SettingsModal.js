@@ -3,6 +3,7 @@
 import { CredentialStore } from './CredentialStore.js';
 import { MatrixRain } from '../matrix_rain.js';
 import { RezmasonRain } from '../matrix_rain_rezmason.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 // ── Matrix theme state (module-level) ──
 let matrixThemeRain = null;
@@ -332,8 +333,8 @@ export class SettingsModal {
       const keyHint = p.accessKeyId ? p.accessKeyId.substring(0, 4) + '****' : '****';
       card.innerHTML = `
         <div class="s3-profile-info">
-          <div class="s3-profile-label">${p.label || p.bucket || 'Untitled'}${p.id === defaultId ? ' <span class="s3-default-badge">Default</span>' : ''}</div>
-          <div class="s3-profile-details">${p.region} &middot; ${p.bucket} &middot; ${keyHint}</div>
+          <div class="s3-profile-label">${escapeHtml(p.label || p.bucket || 'Untitled')}${p.id === defaultId ? ' <span class="s3-default-badge">Default</span>' : ''}</div>
+          <div class="s3-profile-details">${escapeHtml(p.region)} &middot; ${escapeHtml(p.bucket)} &middot; ${escapeHtml(keyHint)}</div>
         </div>
         <div class="s3-profile-actions">
           ${p.id !== defaultId ? '<button class="s3-profile-action" data-action="default" title="Set as default"><i class="fa fa-star"></i></button>' : ''}
@@ -805,6 +806,17 @@ export class SettingsModal {
 
   static _releaseLogEntriesHTML() {
     const releases = [
+      {
+        version: '2.10.0', date: 'Dec 31, 2026', title: 'Safer Agent Link, Marks That Stay Put',
+        features: [
+          'The local server and agent helper answer only this computer, and hand over only the files your agent has shown. Other websites can no longer read your disk through them',
+          'Annotations sit on the picture itself: they export where you drew them at any zoom, turn with the picture, and keep the line thickness you saw',
+          'Every picture keeps its own marks and undo history when you move to another one or close the viewer. Dave warns before you leave with marks you have not exported',
+          'Files with the same name in different folders are now separate everywhere: selection, fullscreen, ZIP download and editors',
+          'Files shown by an agent work like local ones: ZIP, copy, Photopea and OpenReel. They show their size and date, survive a refresh, and always load the newest version',
+          'Several agent conversations can each have their own Dave tab, and an agent can read where each mark sits on the picture',
+        ]
+      },
       {
         version: '2.9.2', date: 'Oct 15, 2026', title: 'Fixes Found by the Repaired Test Suite',
         features: [

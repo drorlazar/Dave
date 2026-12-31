@@ -10,31 +10,26 @@ Show files you create to the user through Dave, a powerful asset viewer with ann
 ## Quick Start
 
 ```bash
-# 1. Ensure helper is running
-node ~/.claude/skills/dave-show/dave-helper.cjs &
+# 1. Start the helper if it is not running (it only answers this computer)
+curl -s http://localhost:7778/api/control/state -o /dev/null || { node ~/.claude/skills/dave-show/dave-helper.cjs & sleep 1; }
 
-# 2. Show a file (opens in browser fullscreen)
+# 2. Show a file. Use one short session name for this whole conversation.
 curl -s -X POST http://localhost:7778/api/control/show \
   -H 'Content-Type: application/json' \
-  -d '{"files":["/absolute/path/to/file.png"], "fullscreen": 0}'
+  -d '{"files":["/absolute/path/to/file.png"], "fullscreen": 0, "session": "logo-review"}'
+# -> {"ok":true, "connected":false, "url":"https://dave-viewer.vercel.app/?server=...&session=logo-review", ...}
 
-# 3. Or open directly in browser
-open "https://dave-viewer.vercel.app/?server=localhost:7778&file=/path/to/file.png"
+# 3. Only when "connected" is false: open the returned url. The files are waiting for it.
+open "<url from the reply>"
 ```
 
-## Setup (automatic)
+Always start with `show`. The helper only hands over files that were shown, so a link you build yourself with `?file=` opens an empty Dave.
 
-Before sending commands, ensure the helper server is running:
+Stop the helper when the user is done with Dave, if you started it.
 
-```bash
-# Check if helper is already running
-curl -s http://localhost:7778/api/control/events --max-time 1 -o /dev/null 2>&1
-# If that fails (exit code != 0), start it:
-node ~/.claude/skills/dave-show/dave-helper.cjs &
-sleep 1
-```
+## Sessions
 
-The helper is a zero-dependency Node.js script that serves local files to Dave's browser UI.
+Each `session` has its own Dave tab, so two conversations do not replace each other's files. Pass the same `session` in every command (`"session"` in the JSON body, `?session=` for `state`). Leave it out everywhere to use one shared tab.
 
 ## API Reference
 
@@ -57,7 +52,8 @@ curl -s -X POST http://localhost:7778/api/control/show \
 |-------|------|---------|-------------|
 | `files` | string[] | required | Absolute paths to files |
 | `fullscreen` | number | -1 | Index of file to open fullscreen (-1 = grid only) |
-| `clear` | boolean | true | Clear existing files first |
+| `clear` | boolean | true | Clear existing files first. `false` adds to them |
+| `session` | string | "default" | Which Dave tab to use |
 
 ### Open Annotation Mode
 
@@ -103,13 +99,20 @@ Get current Dave state — what's loaded, fullscreen status, annotations.
 curl -s http://localhost:7778/api/control/state
 ```
 
-Returns JSON with: `loaded` (files, page), `fullscreen` (active, fileName), `annotation` (active, tool, strokes), `search`.
+Add `?session=NAME` if you use one. Returns JSON with:
 
-**Important**: This requires Dave to be open in a browser with the SSE connection active. If no browser is connected, this returns a timeout error after 5 seconds.
+- `loaded`: the files and grid page
+- `fullscreen`: `active`, `fileName` and `path` of the open file
+- `annotation`: `active`, `tool` and the `strokes` on the open picture
+- `annotatedFiles`: every picture with marks, each with `path`, `imageSize`, `viewRotation` and `strokes`
+
+Positions (`start`, `end`, `points`) are fractions of the picture from its top left corner: `{"x": 0.5, "y": 0.25}` is halfway across and a quarter down. Multiply by `imageSize` for pixels. When `viewRotation` is not 0 the user turned the picture clockwise by that many degrees, and positions refer to the turned picture.
+
+If no Dave tab is open for the session, this returns an error at once. Open the `url` from `show` first.
 
 ### Serve a File
 
-Direct file access (used internally by Dave, but available if needed):
+Direct file access, used by Dave itself. Works only for files that were shown:
 
 ```bash
 curl -s "http://localhost:7778/api/file?path=/absolute/path/to/file.png" -o output.png
@@ -171,7 +174,8 @@ curl -s -X POST http://localhost:7778/api/control/show \
 
 | Issue | Fix |
 |-------|-----|
-| "Connection refused" | Helper not running. Start with `node ~/.claude/skills/dave-show/dave-helper.cjs &` |
+| "Connection refused" | Helper not running. Start it with `node ~/.claude/skills/dave-show/dave-helper.cjs &` |
 | "File not found" | Use absolute paths, not relative |
-| State returns timeout | Dave must be open in a browser. Open https://dave-viewer.vercel.app/?server=localhost:7778 |
-| Files don't appear in Dave | Check browser console for CORS errors. Helper must be running on port 7778 |
+| State says "Dave is not open" | Open the `url` returned by `show` |
+| Files don't appear in Dave | Check that `session` is the same in the command and in the tab's address |
+| 403 for a file | It was not shown. Send it with `show` first |

@@ -1,6 +1,8 @@
 // TextHandler.js - Handler for text file formats (txt, md, json, xml, csv, yaml, log, ini, toml)
 
 import { BaseAssetHandler } from './BaseAssetHandler.js';
+import { readAssetBlob } from '../core/asset.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 export class TextHandler extends BaseAssetHandler {
   constructor() {
@@ -17,34 +19,6 @@ export class TextHandler extends BaseAssetHandler {
 
   requiresBlobUrl() {
     return false; // We read file content directly via FileReader
-  }
-
-  /**
-   * Read file content as text - supports both local File objects and cloud files
-   */
-  async readFileAsText(fileOrModel) {
-    // If it's a File object, use FileReader
-    if (fileOrModel instanceof File) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsText(fileOrModel);
-      });
-    }
-    // If it's a model object without a File (cloud), fetch via URL
-    if (fileOrModel && !fileOrModel.file && (fileOrModel.source === 's3' || fileOrModel.source === 'gdrive')) {
-      const url = await this.getFileUrl(fileOrModel);
-      const response = await fetch(url);
-      return await response.text();
-    }
-    // Default: treat as File
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsText(fileOrModel);
-    });
   }
 
   /**
@@ -97,7 +71,11 @@ export class TextHandler extends BaseAssetHandler {
     html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
 
     // Links [text](url)
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="md-link" target="_blank" rel="noopener">$1</a>');
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (whole, label, target) => {
+      // Only web and mail addresses become links; anything else stays as written
+      if (!/^(https?:\/\/|mailto:)[^\s<>]+$/i.test(target)) return whole;
+      return `<a href="${target}" class="md-link" target="_blank" rel="noopener">${label}</a>`;
+    });
 
     // Horizontal rules
     html = html.replace(/^---+$/gm, '<hr class="md-hr">');
@@ -134,9 +112,7 @@ export class TextHandler extends BaseAssetHandler {
   }
 
   escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text == null ? '' : String(text);
-    return div.innerHTML;
+    return escapeHtml(text);
   }
 
   /**
@@ -153,7 +129,7 @@ export class TextHandler extends BaseAssetHandler {
 
   async loadThumbnail(model, container, options = {}) {
     try {
-      const text = await this.readFileAsText(model.file || model);
+      const text = await (await readAssetBlob(model)).text();
       const label = this.getFormatLabel(model.subtype);
       const isJson = model.subtype === 'json';
       const isMd = model.subtype === 'md' || model.subtype === 'markdown';
@@ -194,7 +170,8 @@ export class TextHandler extends BaseAssetHandler {
 
   async loadFullscreen(model, container, options = {}) {
     try {
-      const text = await this.readFileAsText(model.file || model);
+      const text = await (await readAssetBlob(model)).text();
+      if (options.isCurrent && !options.isCurrent()) return null; // closed while reading
       const label = this.getFormatLabel(model.subtype);
       const isJson = model.subtype === 'json';
       const isMd = model.subtype === 'md' || model.subtype === 'markdown';

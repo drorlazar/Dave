@@ -1,39 +1,27 @@
 const express = require('express');
 const path = require('path');
+const { createControl, LIVE_URL, LOCAL_ORIGINS } = require('./dave-helper.cjs');
 
-// Load environment variables from .env at project root
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+const ROOT = path.join(__dirname, '..');
+
+// Load environment variables from .env at project root (PORT, DAVE_HOST)
+require('dotenv').config({ path: path.join(ROOT, '.env') });
 
 const PORT = process.env.PORT || 7777;
+// Only this computer by default. DAVE_HOST=0.0.0.0 shares the app itself with
+// the network; the file and command API still answers this computer only.
+const HOST = process.env.DAVE_HOST || '127.0.0.1';
 const app = express();
-
-// JSON body parsing for API routes
-app.use(express.json());
-
-// CORS headers
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  if (req.method === 'OPTIONS') return res.sendStatus(200);
-  next();
-});
 
 // Handle favicon
 app.get('/favicon.ico', (req, res) => res.sendStatus(204));
 
-// API routes (mounted before static files)
-app.use('/api/s3', require('./routes/s3.cjs'));
-app.use('/api/gdrive', require('./routes/gdrive.cjs'));
-app.use('/api/config', require('./routes/config.cjs'));
-const controlRoutes = require('./routes/control.cjs');
-app.use('/api/control', controlRoutes);
-app.get('/api/file', controlRoutes.fileHandler);
-
-// The vendored OpenReel video editor is built with a relative base ("./") and
-// is served by the project-root static handler below at /vendor/openreel/.
-// It uses hash routing, so no SPA rewrite is needed. Express serves .wasm as
-// application/wasm out of the box.
+// File and command API, shared with the standalone helper
+const control = createControl({
+  allowedOrigins: [new URL(LIVE_URL).origin, ...LOCAL_ORIGINS],
+  daveUrl: (session) => `http://localhost:${PORT}/${session && session !== 'default' ? `?session=${encodeURIComponent(session)}` : ''}`,
+});
+app.use((req, res, next) => { if (!control.handle(req, res)) next(); });
 
 // URL rewriting middleware (preserve existing behavior)
 // When index.html references "styles/styles.css", it becomes "/styles/styles.css"
@@ -51,22 +39,24 @@ app.use((req, res, next) => {
   next();
 });
 
-// Static file serving from project root
-app.use(express.static(path.join(__dirname, '..'), {
+// Publish the app, never the whole repository. The vendored OpenReel editor
+// (/vendor/openreel/) uses hash routing, so it needs no rewrites.
+const staticOptions = {
   setHeaders: (res, filePath) => {
     // Set proper MIME types for font files not covered by express.static defaults
-    const ext = path.extname(filePath).toLowerCase();
-    const extraMimes = {
-      '.otf': 'font/otf',
-      '.eot': 'application/vnd.ms-fontobject'
-    };
-    if (extraMimes[ext]) {
-      res.setHeader('Content-Type', extraMimes[ext]);
-    }
+    const extraMimes = { '.otf': 'font/otf', '.eot': 'application/vnd.ms-fontobject' };
+    const mime = extraMimes[path.extname(filePath).toLowerCase()];
+    if (mime) res.setHeader('Content-Type', mime);
   }
-}));
+};
+for (const folder of ['src', 'assets', 'vendor', 'docs', 'dist']) {
+  app.use(`/${folder}`, express.static(path.join(ROOT, folder), staticOptions));
+}
+for (const page of ['index.html', 'landing.html', 'dave_game.html']) {
+  app.get(page === 'index.html' ? ['/', '/index.html'] : `/${page}`, (req, res) => res.sendFile(path.join(ROOT, page)));
+}
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
   console.log(`DAVE server running at http://localhost:${PORT}/`);
   console.log(`Open http://localhost:${PORT}/ in your browser`);
 });
