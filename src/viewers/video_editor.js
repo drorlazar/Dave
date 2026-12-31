@@ -91,12 +91,16 @@ class VideoEditor {
     this.videoEl.addEventListener('ended', () => this._onVideoEnded());
 
     // Wait for metadata
+    const video = this.videoEl;
+    const isCurrent = () => this.videoEl === video; // close() clears it, open() replaces it
     try {
-      await this._waitForMetadata();
+      await this._waitForMetadata(video);
     } catch {
+      if (!isCurrent()) return;
       this._showLoadError(model.name);
       return;
     }
+    if (!isCurrent()) return;
     this.trimOut = this.videoEl.duration || 0;
 
     // Create toolbar
@@ -107,7 +111,8 @@ class VideoEditor {
     this._updateFileInfo();
 
     // Create timeline
-    await this._initTimeline();
+    await this._initTimeline(isCurrent);
+    if (!isCurrent()) return;
 
     // Bind events
     this._bindEvents();
@@ -634,11 +639,12 @@ class VideoEditor {
   //  TIMELINE
   // ===========================================================
 
-  async _initTimeline() {
+  async _initTimeline(isCurrent) {
     if (!this._timelineModule) {
       const { VideoTimeline } = await import('./video_timeline.js');
-      this._timelineModule = new VideoTimeline(this);
+      this._timelineModule ||= new VideoTimeline(this);
     }
+    if (!isCurrent()) return;
     this._timelineModule.show();
     this._timelineModule.updateTrimHandles();
   }
@@ -833,18 +839,18 @@ class VideoEditor {
     this._closeExport();
   }
 
-  _waitForMetadata() {
+  _waitForMetadata(video) {
     return new Promise((resolve, reject) => {
       const check = () => {
-        const d = this.videoEl.duration;
+        const d = video.duration;
         if (!d || !isFinite(d)) reject(new Error('undecodable'));
         else resolve();
       };
-      if (this.videoEl.readyState >= 1) {
+      if (video.readyState >= 1) {
         check();
       } else {
-        this.videoEl.addEventListener('loadedmetadata', check, { once: true });
-        this.videoEl.addEventListener('error', () => reject(new Error('undecodable')), { once: true });
+        video.addEventListener('loadedmetadata', check, { once: true });
+        video.addEventListener('error', () => reject(new Error('undecodable')), { once: true });
       }
     });
   }

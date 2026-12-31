@@ -1,5 +1,6 @@
 // model_inspector.js - 3D Model Inspector Panel & Toolbar
 // Provides UI for inspecting 3D models in fullscreen mode
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 const TEX_PROPS = ['map', 'normalMap', 'specularMap', 'emissiveMap', 'aoMap',
   'roughnessMap', 'metalnessMap', 'bumpMap', 'alphaMap'];
@@ -324,7 +325,7 @@ export class ModelInspectorPanel {
           <div class="inspector-material-item collapsed" data-mat-uuid="${mat.uuid}">
             <div class="inspector-material-header" data-mat-toggle="${matIdx}">
               ${colorHex ? `<span class="inspector-material-swatch" style="background:${colorHex}"></span>` : ''}
-              <span class="inspector-material-name">${mat.name || `Material ${matIdx + 1}`}</span>
+              <span class="inspector-material-name">${escapeHtml(mat.name || `Material ${matIdx + 1}`)}</span>
               <span class="inspector-material-type">${mat.type?.replace('Mesh', '').replace('Material', '') || ''}</span>
               <button class="inspector-mat-edit-btn" data-mat-edit="${matIdx}" title="Open material editor"><i class="fa fa-pen"></i></button>
               <i class="fa fa-chevron-right inspector-material-collapse-icon"></i>
@@ -379,8 +380,8 @@ export class ModelInspectorPanel {
                     <input type="checkbox" checked data-mat-idx="${matIdx}" data-tex-type="${tex.type}">
                     <span class="inspector-toggle-slider"></span>
                   </label>
-                  <span class="inspector-texture-type">${this._friendlyTexName(tex.type)}</span>
-                  <span class="inspector-texture-name" title="${tex.name}">${tex.name}</span>
+                  <span class="inspector-texture-type">${escapeHtml(this._friendlyTexName(tex.type))}</span>
+                  <span class="inspector-texture-name" title="${escapeHtml(tex.name)}">${escapeHtml(tex.name)}</span>
                   <span class="inspector-texture-size">${sizeStr}</span>
                 </div>`;
               }).join('')}</div>` : ''}
@@ -546,7 +547,7 @@ export class ModelInspectorPanel {
     panel.innerHTML = `
       <div class="me-resize-handle"></div>
       <div class="me-header"${wasFloating ? ' style="cursor:grab"' : ''}>
-        <span class="me-title"><i class="fa fa-palette"></i> ${mat.name || `Material ${matIdx + 1}`}</span>
+        <span class="me-title"><i class="fa fa-palette"></i> ${escapeHtml(mat.name || `Material ${matIdx + 1}`)}</span>
         <div class="me-header-actions">
           <button class="me-float-btn" title="${wasFloating ? 'Dock to left' : 'Undock'}"><i class="fa fa-${wasFloating ? 'window-maximize' : 'up-right-from-square'}"></i></button>
           <button class="me-close-btn" title="Close"><i class="fa fa-times"></i></button>
@@ -845,7 +846,7 @@ export class ModelInspectorPanel {
         const select = bar.querySelector('.model-anim-bar-select');
         if (select) {
           select.innerHTML = anims.map((a, i) =>
-            `<option value="${i}">${a.name || `Animation ${i + 1}`} (${a.duration.toFixed(1)}s)</option>`
+            `<option value="${i}">${escapeHtml(a.name || `Animation ${i + 1}`)} (${a.duration.toFixed(1)}s)</option>`
           ).join('');
           select.addEventListener('change', () => {
             this.adapter.playAnimation(parseInt(select.value));
@@ -884,7 +885,7 @@ export class ModelInspectorPanel {
         container.innerHTML = `
           <div class="inspector-no-data">${anims.length} animation${anims.length > 1 ? 's' : ''} — use player bar at bottom</div>
           <div class="inspector-anim-list-info">
-            ${anims.map((a, i) => `<div class="inspector-anim-list-row"><span>${a.name || `Animation ${i + 1}`}</span><span class="inspector-anim-list-dur">${a.duration.toFixed(1)}s</span></div>`).join('')}
+            ${anims.map((a, i) => `<div class="inspector-anim-list-row"><span>${escapeHtml(a.name || `Animation ${i + 1}`)}</span><span class="inspector-anim-list-dur">${a.duration.toFixed(1)}s</span></div>`).join('')}
           </div>`;
       }
     } catch (err) {
@@ -1039,7 +1040,7 @@ export class ModelInspectorPanel {
             ${clips.map((clip, i) => `
               <div class="inspector-tool-anim-row">
                 <label class="inspector-toggle"><input type="checkbox" checked data-export-anim="${i}"><span class="inspector-toggle-slider"></span></label>
-                <span class="inspector-tool-anim-name" title="${clip.name || `Anim ${i + 1}`}">${clip.name || `Animation ${i + 1}`}</span>
+                <span class="inspector-tool-anim-name" title="${escapeHtml(clip.name || `Anim ${i + 1}`)}">${escapeHtml(clip.name || `Animation ${i + 1}`)}</span>
                 <span class="inspector-tool-anim-dur">${clip.duration.toFixed(1)}s</span>
                 <button class="inspector-tool-btn-sm" data-export-action="export-single-anim" data-anim-idx="${i}" title="Export only this animation"><i class="fa fa-download"></i></button>
               </div>

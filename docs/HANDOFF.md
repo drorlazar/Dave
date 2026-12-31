@@ -16,8 +16,10 @@ Three.js and Font Awesome from CDN.
   push (`.vercelignore` trims the upload). The old https://drorlazar.github.io/Dave/ only
   redirects there (`.github/workflows/deploy.yml`, Pages source set to GitHub Actions),
   keeping path, query and hash. `main` has no branch protection; merge PRs directly.
-- **Local dev**: `node scripts/server.cjs` → http://localhost:7777/. Express, serves the
-  repo root statically plus API routes.
+- **Local dev**: `node scripts/server.cjs` → http://localhost:7777/. Express, bound to
+  127.0.0.1. Serves an allowlist (`src assets vendor docs dist` and the HTML pages), so a
+  new top-level folder must be added there. `DAVE_HOST` can share the app on a network, but
+  the agent API always answers this computer only.
 - **Repo**: github.com/drorlazar/Dave (public). `main` is protected (code-owner review +
   signatures); merges need Dror or `gh pr merge N --merge --admin`.
 
@@ -36,6 +38,23 @@ dep), 14 `dave:*` custom events, `window.DaveMode` singleton.
 **Deep references** (in `plans/`): `dave-knowledge-base_2026-02-22.md` is THE canonical
 1000-line reference; `dave-design-language_2026-02-14.md` (visual rules);
 `dave-persona-v1_2026-02-13.md` (voice — monospace, Dave green #00ff41, NO emoji ever).
+
+## File identity, agent link and annotations (2026-12-31)
+
+Plan and decisions: `plans/dave-foundation_2026-12-31.md`.
+
+- **Identity**: `src/core/asset.js`. Every loaded file has a unique `asset.id`; never look one
+  up by name. Read bytes only through `resolveAssetUrl()` (call its `release()`) or
+  `readAssetBlob()`; they cover local, agent, S3 and Drive files. `setModelFiles()` in
+  `asset_loading.js` is the only way to change the loaded list.
+- **Agent link**: `scripts/dave-helper.cjs` holds the one request handler that both the helper
+  (7778) and `scripts/server.cjs` (7777) use. Rules: this computer only, Dave origins only,
+  only files passed to `show` or `--open`, no commands from web pages. Each command goes to
+  one tab, the last one used in that `session`. Copies of the helper live in
+  `.claude/skills/dave-show/`, `dist/dave-skill/` and `dist/dave-skill.zip`: update all of them.
+- **Annotations**: positions are fractions (0..1) of the visible picture, not of its element,
+  which is letterboxed. Marks are kept per picture by id, date and size. Outside text goes
+  through `src/utils/escapeHtml.js` before it reaches `innerHTML`.
 
 ## Video editing — current state (this cycle's work)
 
@@ -93,10 +112,8 @@ client-side multi-track editor).
   open; Dave then shows an honest timeout toast, re-trigger works. A queued-import fix
   in `external-import.ts` would be the proper cure.
 - **Remote-control models** (`/api/control/show`) carry `remoteUrl`, not `file`.
-- **Playwright e2e suite is broken on main** (Playwright rejects `test_config.js` /
-  `test_utils.js` imports from test files — pre-existing config issue in `tests/e2e/`).
-  Fix candidate: rename helpers so they don't match testMatch, or set testMatch
-  explicitly. Until then, verification is manual/browser-driven.
+- **Inspector export tests can time out on a busy machine**; rerun that file alone before
+  suspecting the code.
 - **Tests run on port 8080**: `cd tests && npm test` starts the server itself (`DAVE_TEST_PORT` overrides); dev default is 7777.
 - Image reading in agent sessions: never Read images >800px; downscale first (see
   Dror's global tool-constraints rules).
@@ -105,14 +122,14 @@ client-side multi-track editor).
 
 1. Feature branches off `main`, PR, Dror merges (or admin-merge when he says so).
 2. **Every user-facing merge adds a release-log entry** in `src/cloud/SettingsModal.js`
-   (`_releaseLogEntriesHTML`, newest first — currently 2.9.0 OpenReel, 2.8.0 editor).
+   (`_releaseLogEntriesHTML`, newest first).
 3. Plans saved to `plans/<name>_<YYYY-MM-DD>.md` before implementing.
 4. CSS naming `.prefix-*` per subsystem (`.ve-*` video editor, `.iv-*` image viewer).
    No emoji anywhere in product code or UI. Dark-first; light mode via forced-dark
    chrome for editor surfaces.
 5. Useful test lever: `curl -X POST localhost:7777/api/control/show -H 'Content-Type:
    application/json' -d '{"files":["/abs/path/file.mp4"]}'` seeds files into the grid
-   (remote-control API, `scripts/routes/control.cjs` + `src/core/remote_control.js`).
+   (remote-control API, `scripts/dave-helper.cjs` + `src/core/remote_control.js`).
 
 ## Open threads / sensible next steps
 
@@ -120,7 +137,6 @@ client-side multi-track editor).
 - OpenReel: queue imports behind the recovery dialog; consider upstreaming the import
   bridge to Augani/openreel-video so the vendored patch shrinks; prune inert
   `_headers`/`_redirects` from the vendored dist at build time.
-- Fix the Playwright suite config so e2e runs again.
 - Promo video project (separate thread, see `plans/` promo files + memory): Remotion
   assembly exists, awaiting capture/music work — check with Dror before touching.
 

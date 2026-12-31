@@ -44,12 +44,8 @@ export class BaseAssetHandler {
    * @returns {Promise<string>} The URL to use for loading
    */
   async getFileUrl(model) {
-    if (model.file) {
-      return URL.createObjectURL(model.file);
-    }
-    // Cloud file - get URL from server
-    const { getFileUrl } = await import('../cloud/CloudStorageProvider.js');
-    return getFileUrl(model);
+    const { resolveAssetUrl } = await import('../core/asset.js');
+    return (await resolveAssetUrl(model)).url;
   }
 
 

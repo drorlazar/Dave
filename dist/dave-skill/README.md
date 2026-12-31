@@ -26,7 +26,7 @@ That's it. The skill is installed.
 3. **Dave connects to your local server** to load files from your disk
 4. **You see the files** — zoom, annotate, compare, inspect 3D models
 
-No accounts. No uploads. Files never leave your machine.
+No accounts. No uploads. Files never leave your machine. The helper answers only your computer, and only for files Claude Code has shown.
 
 ## What you can tell Claude Code
 
@@ -55,7 +55,7 @@ node ~/.claude/skills/dave-show/dave-helper.cjs
 ```
 
 **Files don't appear in Dave**
-Make sure you're using the link Claude Code gives you, not just going to the Dave site directly. The link includes a `?server=localhost:7778` parameter that tells Dave where to find your files.
+Ask Claude Code to show them again and open the link it gives you. Dave can only read files that Claude Code has shown, so going to the Dave site directly, or using an old link after the helper was restarted, opens an empty page.
 
 **"File not found" errors**
 Claude Code needs to use absolute paths (like `/Users/you/project/image.png`), not relative ones.

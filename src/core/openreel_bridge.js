@@ -8,6 +8,8 @@
 //   OpenReel -> { type: 'openreel:imported', count }
 //   OpenReel -> { type: 'openreel:import-error', error }
 
+import { readAssetBlob } from './asset.js';
+
 const CHANNEL_NAME = 'dave-openreel';
 // Resolved against Dave's base so it works both at http://localhost:7777/ and
 // at the live site (https://dave-viewer.vercel.app/) or under a project sub-path.
@@ -44,44 +46,23 @@ function isEditable(model) {
 }
 
 /**
- * Collects the selected models that carry a local File object and are of a
- * media type OpenReel can edit.
- * @param {Set<string>|Array<string>} selectedNames
- * @param {Array<Object>} modelFiles
- * @returns {Array<File>}
+ * The files OpenReel can edit, read from wherever they live. Files that cannot
+ * be read are left out.
+ * @param {Array<Object>} assets
+ * @returns {Promise<Array<File>>}
  */
-export async function collectEditableFiles(selectedNames, modelFiles) {
-  const models = Array.from(selectedNames)
-    .map(name => modelFiles.find(m => m.name === name))
-    .filter(model => model && isEditable(model));
-
-  const files = await Promise.all(models.map(model => hydrateFile(model)));
-  return files.filter(Boolean);
-}
-
-/**
- * Returns a File for the model: the local File when present, otherwise fetched
- * from its remote-control URL or cloud source.
- */
-async function hydrateFile(model) {
-  if (model.file instanceof File) return model.file;
-
-  try {
-    let url = model.remoteUrl || null;
-    if (!url && (model.source === 's3' || model.source === 'gdrive')) {
-      const { getFileUrl } = await import('../cloud/CloudStorageProvider.js');
-      url = await getFileUrl(model);
+export async function collectEditableFiles(assets) {
+  const files = await Promise.all(assets.filter(isEditable).map(async (asset) => {
+    if (asset.file instanceof File) return asset.file;
+    try {
+      const blob = await readAssetBlob(asset);
+      return new File([blob], asset.name, { type: blob.type || '' });
+    } catch (error) {
+      console.warn(`Could not fetch ${asset.name} for OpenReel:`, error);
+      return null;
     }
-    if (!url) return null;
-
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    return new File([blob], model.name, { type: blob.type || '' });
-  } catch (error) {
-    console.warn(`Could not fetch ${model.name} for OpenReel:`, error);
-    return null;
-  }
+  }));
+  return files.filter(Boolean);
 }
 
 /**
@@ -181,14 +162,13 @@ export function sendFilesToOpenReel(files, { skipOpen = false } = {}) {
 
 /**
  * Entry point used by the selection dropdown.
- * @param {Set<string>|Array<string>} selectedNames
- * @param {Array<Object>} modelFiles
+ * @param {Array<Object>} assets
  */
-export async function editSelectionInOpenReel(selectedNames, modelFiles) {
+export async function editSelectionInOpenReel(assets) {
   // Open the tab synchronously inside the click gesture so the popup is not
   // blocked, then hydrate files (may fetch remote/cloud assets) and hand over.
   const editorWindow = window.open(EDITOR_URL, '_blank');
-  const files = await collectEditableFiles(selectedNames, modelFiles);
+  const files = await collectEditableFiles(assets);
   if (files.length === 0 && editorWindow) {
     try { editorWindow.close(); } catch { /* COOP may block */ }
   }

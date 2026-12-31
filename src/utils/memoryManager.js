@@ -112,14 +112,10 @@ class MemoryManager {
 
   // Clean up model resources
   cleanupModel(model) {
-    const modelId = model.fullPath || model.name;
-
-    // Revoke blob URL
-    if (model.blobUrl) {
-      this.revokeBlobUrl(modelId);
-      model.blobUrl = null;
-      model.blobData = null;
-    }
+    // Revoke blob URL (does nothing when the asset has none)
+    this.revokeBlobUrl(model.id);
+    model.blobUrl = null;
+    model.blobData = null;
 
     // Clear thumbnail
     if (model.thumbnailDataUrl) {

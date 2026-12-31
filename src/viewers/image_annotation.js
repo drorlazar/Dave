@@ -4,6 +4,8 @@
  * Coordinates stored in normalized image space (0-1).
  */
 
+import { modelFiles } from '../core/asset_loading.js';
+
 export class ImageAnnotation {
   constructor(imageViewer) {
     this.viewer = imageViewer;
@@ -77,6 +79,10 @@ export class ImageAnnotation {
     this._onPointerMove = this._handlePointerMove.bind(this);
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onDblClick = this._handleCanvasDblClick.bind(this);
+    this._onBeforeUnload = (e) => { if (this.hasUnsaved()) e.preventDefault(); };
+
+    this._pictures = new Map(); // picture key -> its marks, undo history and saved state
+    this._picture = null;       // the entry that is open now
   }
 
   // ===========================================================
@@ -95,6 +101,7 @@ export class ImageAnnotation {
     this.canvas.addEventListener('dblclick', this._onDblClick);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('beforeunload', this._onBeforeUnload);
   }
 
   activate() {
@@ -112,12 +119,154 @@ export class ImageAnnotation {
 
   deactivate() {
     this.canvas.classList.remove('iv-drawing');
-    this.canvas.style.display = 'none';
     if (this.toolbar) this.toolbar.style.display = 'none';
     this.isDrawing = false;
     this._clearSelection();
     this._removeTextEditor();
     this._closeGuide();
+    this._showMarks();
+  }
+
+  /** Opening a picture empties the viewer, canvas included, so put it back */
+  attach() {
+    this.viewer.viewer.appendChild(this.canvas);
+    this._showMarks();
+  }
+
+  /** Marks stay visible outside annotation mode, because exports include them */
+  _showMarks() {
+    this.canvas.style.display = this.viewer.isAnnotationMode || this.strokes.length > 0 ? '' : 'none';
+    this._requestRedraw();
+  }
+
+  // ===========================================================
+  //  ONE SET OF MARKS PER PICTURE
+  // ===========================================================
+
+  // A regenerated file is a different picture: old marks would point at the wrong things
+  _pictureKey(asset) {
+    return [asset.id, asset.lastModified ?? asset.file?.lastModified, asset.size ?? asset.file?.size].join('|');
+  }
+
+  /**
+   * Put away the marks of the picture that is open and bring back those of
+   * another. Call before the viewer's rotation and picture size change.
+   * @param {Object|null} asset - null when the viewer closes
+   */
+  switchTo(asset) {
+    if (this._textEditor) this._commitTextEditor();
+    this._clearSelection();
+    this.isDrawing = false;
+    this.currentStroke = null;
+
+    if (this._picture) {
+      // Keep them upright, since a picture always opens unrotated
+      for (let turns = (4 - this.viewer.rotation / 90) % 4; turns > 0; turns--) this.rotateQuarter();
+      this._picture.imageSize = this._openImageSize();
+      Object.assign(this._picture, {
+        strokes: this.strokes, undoStack: this.undoStack, redoStack: this.redoStack, nextNumber: this._nextNumber,
+      });
+    }
+
+    this._picture = null;
+    if (asset) {
+      const key = this._pictureKey(asset);
+      if (!this._pictures.has(key)) {
+        this._pictures.set(key, {
+          key, asset, imageSize: null, strokes: [], undoStack: [], redoStack: [], nextNumber: 1, revision: 0, savedRevision: 0,
+        });
+      }
+      this._picture = this._pictures.get(key);
+    }
+    const { strokes = [], undoStack = [], redoStack = [], nextNumber = 1 } = this._picture || {};
+    this.strokes = strokes;
+    this.undoStack = undoStack;
+    this.redoStack = redoStack;
+    this._nextNumber = nextNumber;
+    this._showMarks();
+  }
+
+  /** Turn every mark, and the undo history, a quarter clockwise along with the picture */
+  rotateQuarter() {
+    if (this._textEditor) this._commitTextEditor();
+    const turn = pt => pt && { ...pt, x: 1 - pt.y, y: pt.x };
+    const marks = new Set(this.strokes);
+    for (const action of [...this.undoStack, ...this.redoStack]) {
+      for (const mark of [action.stroke, action.before, action.after]) if (mark) marks.add(mark);
+    }
+    for (const mark of marks) {
+      if (mark.start) mark.start = turn(mark.start);
+      if (mark.end) mark.end = turn(mark.end);
+      if (mark.points) mark.points = mark.points.map(turn);
+    }
+    this._requestRedraw();
+  }
+
+  // The viewer has no size while the picture is still loading
+  _openImageSize() {
+    const { naturalWidth: width, naturalHeight: height } = this.viewer;
+    return width && height ? { width, height } : this._picture.imageSize;
+  }
+
+  _markedPictures() {
+    return [...this._pictures.values()].filter(picture =>
+      (picture === this._picture ? this.strokes : picture.strokes).length > 0);
+  }
+
+  /**
+   * Whether leaving Dave would lose marks. Marks of a folder that is no longer on
+   * the grid count, because opening it again brings them back. Marks on an agent's
+   * file that has since been regenerated do not: nothing can show them again.
+   */
+  hasUnsaved() {
+    const current = new Map(modelFiles.map(asset => [asset.id, this._pictureKey(asset)]));
+    const replaced = ({ asset, key }) => asset.remoteUrl && current.has(asset.id) && current.get(asset.id) !== key;
+    return this._markedPictures().some(picture =>
+      picture.revision !== picture.savedRevision && (picture === this._picture || !replaced(picture)));
+  }
+
+  /**
+   * Call when a picture is drawn for export or copy. Encoding takes a while, and by
+   * then another picture may be open or there may be new marks.
+   * @returns {() => void} call once the marks are safely in a file or on the clipboard
+   */
+  savePoint() {
+    const picture = this._picture;
+    const revision = picture?.revision;
+    return () => { if (picture) picture.savedRevision = revision; };
+  }
+
+  /** Marks for an agent. Positions are fractions of the picture as currently seen. */
+  serialize(strokes = this.strokes) {
+    const point = pt => ({ x: Math.round(pt.x * 1e4) / 1e4, y: Math.round(pt.y * 1e4) / 1e4 });
+    return strokes.map(s => ({
+      id: s.id,
+      type: s.type,
+      color: s.color,
+      text: s.text || null,
+      ...(['pen', 'highlighter'].includes(s.type) ? { points: s.points.map(point) } : { start: point(s.start) }),
+      ...(['line', 'arrow', 'rect', 'circle'].includes(s.type) ? { end: point(s.end) } : {}),
+      ...(s.rotation ? { rotationDegrees: Math.round(s.rotation * 180 / Math.PI) } : {}),
+    }));
+  }
+
+  /** Every marked picture that is on the grid or open, for an agent */
+  report() {
+    const loaded = new Set(modelFiles.map(asset => this._pictureKey(asset)));
+    return this._markedPictures().filter(picture => picture === this._picture || loaded.has(picture.key)).map(picture => {
+      const isOpen = picture === this._picture;
+      return {
+        name: picture.asset.name,
+        path: picture.asset.fullPath || picture.asset.name,
+        imageSize: isOpen ? this._openImageSize() : picture.imageSize,
+        viewRotation: isOpen ? this.viewer.rotation : 0,
+        strokes: this.serialize(isOpen ? this.strokes : picture.strokes),
+      };
+    });
+  }
+
+  _changed() {
+    if (this._picture) this._picture.revision++;
   }
 
   dispose() {
@@ -132,6 +281,7 @@ export class ImageAnnotation {
     this._removeTextEditor();
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('beforeunload', this._onBeforeUnload);
   }
 
   /** Called on dave:themeChange — invalidate accent cache and redraw */
@@ -454,67 +604,58 @@ export class ImageAnnotation {
   //  COORDINATE MAPPING
   // ===========================================================
 
-  _screenToImage(screenX, screenY) {
-    const imgRect = this.viewer.img.getBoundingClientRect();
+  // Marks are stored as fractions of the picture as it is seen (0..1 across and
+  // down), so they mean the same thing on screen, in an export and to an agent.
+
+  /** Screen rectangle of the picture itself, without the empty bands around it */
+  _contentRect() {
+    const rect = this.viewer.img.getBoundingClientRect();
+    let { naturalWidth: w, naturalHeight: h } = this.viewer;
+    if (!w || !h) return rect;
+    if (this.viewer.rotation % 180) [w, h] = [h, w];
+    const scale = Math.min(rect.width / w, rect.height / h);
+    const width = w * scale;
+    const height = h * scale;
     return {
-      x: (screenX - imgRect.left) / imgRect.width,
-      y: (screenY - imgRect.top) / imgRect.height
+      left: rect.left + (rect.width - width) / 2,
+      top: rect.top + (rect.height - height) / 2,
+      width,
+      height
+    };
+  }
+
+  _screenToImage(screenX, screenY) {
+    const rect = this._contentRect();
+    return {
+      x: (screenX - rect.left) / rect.width,
+      y: (screenY - rect.top) / rect.height
     };
   }
 
   _imageToCanvas(ix, iy) {
-    const imgRect = this.viewer.img.getBoundingClientRect();
+    const rect = this._contentRect();
     const viewerRect = this.viewer.viewer.getBoundingClientRect();
     return {
-      x: (imgRect.left - viewerRect.left) + ix * imgRect.width,
-      y: (imgRect.top - viewerRect.top) + iy * imgRect.height
+      x: (rect.left - viewerRect.left) + ix * rect.width,
+      y: (rect.top - viewerRect.top) + iy * rect.height
     };
   }
 
-  /** Convert a pixel distance to normalized image distance (approx) */
-  _pixelsToImageDist(px) {
-    const imgRect = this.viewer.img.getBoundingClientRect();
-    return px / Math.max(imgRect.width, imgRect.height);
-  }
-
-  // ===========================================================
-  //  BOUNDS CLAMPING (Feature 4) — content-aware
-  // ===========================================================
-
-  /** Compute actual image content area in normalized element coords (excludes object-fit:contain letterbox) */
-  _getImageContentBounds() {
-    const img = this.viewer.img;
-    if (!img) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
-    const imgRect = img.getBoundingClientRect();
-    let natW = this.viewer.naturalWidth;
-    let natH = this.viewer.naturalHeight;
-    if (!natW || !natH) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
-    if (this.viewer.rotation === 90 || this.viewer.rotation === 270) [natW, natH] = [natH, natW];
-    const imgAspect = natW / natH;
-    const elemAspect = imgRect.width / imgRect.height;
-    if (Math.abs(imgAspect - elemAspect) < 0.01) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
-    if (imgAspect > elemAspect) {
-      const contentH = imgRect.width / imgAspect;
-      const pad = (imgRect.height - contentH) / 2;
-      return { minX: 0, minY: pad / imgRect.height, maxX: 1, maxY: 1 - pad / imgRect.height };
-    } else {
-      const contentW = imgRect.height * imgAspect;
-      const pad = (imgRect.width - contentW) / 2;
-      return { minX: pad / imgRect.width, minY: 0, maxX: 1 - pad / imgRect.width, maxY: 1 };
-    }
+  /** Screen pixels as a fraction of the picture, across and down */
+  _pixelsToImage(px) {
+    const rect = this._contentRect();
+    return { x: px / rect.width, y: px / rect.height };
   }
 
   _clampToImage(pt) {
-    const b = this._getImageContentBounds();
     return {
-      x: Math.max(b.minX, Math.min(b.maxX, pt.x)),
-      y: Math.max(b.minY, Math.min(b.maxY, pt.y))
+      x: Math.max(0, Math.min(1, pt.x)),
+      y: Math.max(0, Math.min(1, pt.y))
     };
   }
 
   _isInImageBounds(pt) {
-    const b = this._getImageContentBounds();
-    return pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY;
+    return pt.x >= 0 && pt.x <= 1 && pt.y >= 0 && pt.y <= 1;
   }
 
   // ===========================================================
@@ -537,9 +678,7 @@ export class ImageAnnotation {
     if (!stroke.rotation) return pt;
     const center = this._getBoundsCenter(stroke);
     if (!center) return pt;
-    const imgRect = this.viewer.img.getBoundingClientRect();
-    const w = imgRect.width;
-    const h = imgRect.height;
+    const { width: w, height: h } = this._contentRect();
     const cos = Math.cos(-stroke.rotation);
     const sin = Math.sin(-stroke.rotation);
     const dx = (pt.x - center.x) * w;
@@ -590,8 +729,8 @@ export class ImageAnnotation {
           if (p.y > maxY) maxY = p.y;
         }
         // Pad by line width in normalized space
-        const pad = this._pixelsToImageDist(stroke.lineWidth / 2 + 2);
-        return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+        const pad = this._pixelsToImage(stroke.lineWidth / 2 + 2);
+        return { minX: minX - pad.x, minY: minY - pad.y, maxX: maxX + pad.x, maxY: maxY + pad.y };
       }
       case 'line':
       case 'arrow':
@@ -601,29 +740,28 @@ export class ImageAnnotation {
         minY = Math.min(stroke.start.y, stroke.end.y);
         maxX = Math.max(stroke.start.x, stroke.end.x);
         maxY = Math.max(stroke.start.y, stroke.end.y);
-        const pad2 = this._pixelsToImageDist(stroke.lineWidth / 2 + 2);
-        return { minX: minX - pad2, minY: minY - pad2, maxX: maxX + pad2, maxY: maxY + pad2 };
+        const pad2 = this._pixelsToImage(stroke.lineWidth / 2 + 2);
+        return { minX: minX - pad2.x, minY: minY - pad2.y, maxX: maxX + pad2.x, maxY: maxY + pad2.y };
       }
       case 'text': {
         // Estimate text bounds
         const fSize = stroke.fontSize || 16;
         const textLen = (stroke.text || '').length;
-        const wEst = this._pixelsToImageDist(textLen * fSize * 0.6);
-        const hEst = this._pixelsToImageDist(fSize * 1.3);
+        const pad3 = this._pixelsToImage(4);
         return {
-          minX: stroke.start.x - this._pixelsToImageDist(4),
-          minY: stroke.start.y - hEst,
-          maxX: stroke.start.x + wEst + this._pixelsToImageDist(4),
-          maxY: stroke.start.y + this._pixelsToImageDist(4)
+          minX: stroke.start.x - pad3.x,
+          minY: stroke.start.y - this._pixelsToImage(fSize * 1.3).y,
+          maxX: stroke.start.x + this._pixelsToImage(textLen * fSize * 0.6).x + pad3.x,
+          maxY: stroke.start.y + pad3.y
         };
       }
       case 'number': {
-        const radius = this._pixelsToImageDist((stroke.fontSize || 18) * 0.75);
+        const radius = this._pixelsToImage((stroke.fontSize || 18) * 0.75);
         return {
-          minX: stroke.start.x - radius,
-          minY: stroke.start.y - radius,
-          maxX: stroke.start.x + radius,
-          maxY: stroke.start.y + radius
+          minX: stroke.start.x - radius.x,
+          minY: stroke.start.y - radius.y,
+          maxX: stroke.start.x + radius.x,
+          maxY: stroke.start.y + radius.y
         };
       }
       default:
@@ -654,7 +792,9 @@ export class ImageAnnotation {
   _hitTestStroke(stroke, pt) {
     const testPt = this._unrotateForHitTest(pt, stroke);
 
-    const threshold = this._pixelsToImageDist(stroke.lineWidth / 2 + 6);
+    // Distances are in screen pixels
+    const threshold = stroke.lineWidth / 2 + 6;
+    const { width, height } = this._contentRect();
     switch (stroke.type) {
       case 'pen':
       case 'highlighter': {
@@ -692,16 +832,16 @@ export class ImageAnnotation {
         const dy = (testPt.y - cy) / ry;
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (stroke.fillColor && dist <= 1) return true;
-        return Math.abs(dist - 1) < threshold / Math.min(rx, ry);
+        return Math.abs(dist - 1) < threshold / Math.min(rx * width, ry * height);
       }
       case 'text': {
         const b = this._getBounds(stroke);
         return b && testPt.x >= b.minX && testPt.x <= b.maxX && testPt.y >= b.minY && testPt.y <= b.maxY;
       }
       case 'number': {
-        const radius = this._pixelsToImageDist((stroke.fontSize || 18) * 0.75);
-        const dx = testPt.x - stroke.start.x;
-        const dy = testPt.y - stroke.start.y;
+        const radius = (stroke.fontSize || 18) * 0.75;
+        const dx = (testPt.x - stroke.start.x) * width;
+        const dy = (testPt.y - stroke.start.y) * height;
         return Math.sqrt(dx * dx + dy * dy) <= radius + threshold;
       }
       default:
@@ -709,7 +849,10 @@ export class ImageAnnotation {
     }
   }
 
-  _distToSegment(p, a, b) {
+  /** Distance in screen pixels from a picture point to a segment */
+  _distToSegment(...points) {
+    const { width, height } = this._contentRect();
+    const [p, a, b] = points.map(pt => ({ x: pt.x * width, y: pt.y * height }));
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const lenSq = dx * dx + dy * dy;
@@ -757,10 +900,10 @@ export class ImageAnnotation {
   _hitTestHandles(stroke, pt) {
     const testPt = this._unrotateForHitTest(pt, stroke);
     const handles = this._getHandlePositions(stroke);
-    const handleSize = this._pixelsToImageDist(6);
+    const handleSize = this._pixelsToImage(6);
     for (let i = 0; i < handles.length; i++) {
       const h = handles[i];
-      if (Math.abs(testPt.x - h.x) < handleSize && Math.abs(testPt.y - h.y) < handleSize) {
+      if (Math.abs(testPt.x - h.x) < handleSize.x && Math.abs(testPt.y - h.y) < handleSize.y) {
         return i;
       }
     }
@@ -772,10 +915,10 @@ export class ImageAnnotation {
     const b = this._getBounds(stroke);
     if (!b) return false;
     const testPt = this._unrotateForHitTest(pt, stroke);
-    const delSize = this._pixelsToImageDist(8);
+    const delSize = this._pixelsToImage(8);
     const cx = b.maxX;
-    const cy = b.minY - this._pixelsToImageDist(14);
-    return Math.abs(testPt.x - cx) < delSize && Math.abs(testPt.y - cy) < delSize;
+    const cy = b.minY - this._pixelsToImage(14).y;
+    return Math.abs(testPt.x - cx) < delSize.x && Math.abs(testPt.y - cy) < delSize.y;
   }
 
   /** Check if point is over the rotation handle (above top-center) */
@@ -783,11 +926,11 @@ export class ImageAnnotation {
     const b = this._getBounds(stroke);
     if (!b) return false;
     const testPt = this._unrotateForHitTest(pt, stroke);
-    const handleDist = this._pixelsToImageDist(20);
-    const hitSize = this._pixelsToImageDist(8);
+    const handleDist = this._pixelsToImage(20).y;
+    const hitSize = this._pixelsToImage(8);
     const cx = (b.minX + b.maxX) / 2;
     const cy = b.minY - handleDist;
-    return Math.abs(testPt.x - cx) < hitSize && Math.abs(testPt.y - cy) < hitSize;
+    return Math.abs(testPt.x - cx) < hitSize.x && Math.abs(testPt.y - cy) < hitSize.y;
   }
 
   _snapshotStroke(stroke) {
@@ -833,10 +976,11 @@ export class ImageAnnotation {
     let newMinY = origBounds.minY;
     let newMaxY = origBounds.maxY;
 
-    if (affectsLeft) newMinX = Math.min(newPt.x, origBounds.maxX - this._pixelsToImageDist(10));
-    if (affectsRight) newMaxX = Math.max(newPt.x, origBounds.minX + this._pixelsToImageDist(10));
-    if (affectsTop) newMinY = Math.min(newPt.y, origBounds.maxY - this._pixelsToImageDist(10));
-    if (affectsBottom) newMaxY = Math.max(newPt.y, origBounds.minY + this._pixelsToImageDist(10));
+    const least = this._pixelsToImage(10);
+    if (affectsLeft) newMinX = Math.min(newPt.x, origBounds.maxX - least.x);
+    if (affectsRight) newMaxX = Math.max(newPt.x, origBounds.minX + least.x);
+    if (affectsTop) newMinY = Math.min(newPt.y, origBounds.maxY - least.y);
+    if (affectsBottom) newMaxY = Math.max(newPt.y, origBounds.minY + least.y);
 
     const oW = origBounds.maxX - origBounds.minX;
     const oH = origBounds.maxY - origBounds.minY;
@@ -892,6 +1036,7 @@ export class ImageAnnotation {
   _handlePointerDown(e) {
     if (!this.viewer.isAnnotationMode) return;
     if (this._textEditor) return; // Don't draw while text editor is open
+    if (!this.viewer.naturalWidth) return; // Still loading: no picture to place a mark on
 
     const pt = this._screenToImage(e.clientX, e.clientY);
 
@@ -1092,7 +1237,7 @@ export class ImageAnnotation {
     } else if (this._dragMode === 'rotate') {
       const center = this._dragRotCenter;
       if (!center) return;
-      const imgRect = this.viewer.img.getBoundingClientRect();
+      const imgRect = this._contentRect();
       const startAngle = Math.atan2((this._dragStart.y - center.y) * imgRect.height, (this._dragStart.x - center.x) * imgRect.width);
       const curAngle = Math.atan2((pt.y - center.y) * imgRect.height, (pt.x - center.x) * imgRect.width);
       let newRotation = this._dragOrigRotation + (curAngle - startAngle);
@@ -1478,7 +1623,7 @@ export class ImageAnnotation {
   }
 
   _redraw() {
-    if (!this.ctx || !this.canvas) return;
+    if (!this.ctx || !this.canvas || !this.viewer.img) return;
     this._resizeCanvasIfNeeded();
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     if (!this.visible) return;
@@ -1938,6 +2083,7 @@ export class ImageAnnotation {
   // ===========================================================
 
   _pushUndo(action) {
+    this._changed();
     this.undoStack.push(action);
     if (this.undoStack.length > this._maxUndo) {
       this.undoStack.shift();
@@ -1948,6 +2094,7 @@ export class ImageAnnotation {
   undo() {
     if (this.undoStack.length === 0) return;
     const action = this.undoStack.pop();
+    this._changed();
     this._undoAction(action);
     this.redoStack.push(action);
     this._requestRedraw();
@@ -1956,6 +2103,7 @@ export class ImageAnnotation {
   redo() {
     if (this.redoStack.length === 0) return;
     const action = this.redoStack.pop();
+    this._changed();
     this._redoAction(action);
     this.undoStack.push(action);
     this._requestRedraw();
@@ -2022,6 +2170,7 @@ export class ImageAnnotation {
 
   clearAll() {
     if (this.strokes.length === 0) return;
+    this._changed();
     // Push all strokes as individual delete actions for undo
     for (let i = this.strokes.length - 1; i >= 0; i--) {
       this.undoStack.push({ type: 'delete', stroke: this.strokes[i], index: i });
@@ -2137,7 +2286,9 @@ export class ImageAnnotation {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const scale = w / this.viewer.naturalWidth;
+    // Line widths and text sizes are in screen pixels, so the export matches
+    // what was seen with the picture fitted to the screen
+    const scale = w / (this._contentRect().width / this.viewer.scale);
     const toPixel = (pt) => ({ x: pt.x * w, y: pt.y * h });
 
     // Apply rotation for export

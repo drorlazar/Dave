@@ -5,6 +5,7 @@
 
 import { DaveMode, DAVE_CONFIG, EMOTION } from './dave_mode.js';
 import { DaveAlive } from './dave_alive.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 const STORAGE_KEY = 'dave_debug_settings';
 const PRESETS_KEY = 'dave_debug_presets';
@@ -541,7 +542,7 @@ class _DaveDebug {
     for (const p of presets) {
       const chip = document.createElement('div');
       chip.className = 'dave-debug-preset-chip';
-      chip.innerHTML = `<span>${p.name}</span><span class="dave-debug-preset-x">x</span>`;
+      chip.innerHTML = `<span>${escapeHtml(p.name)}</span><span class="dave-debug-preset-x">x</span>`;
       chip.querySelector('span:first-child').addEventListener('click', () => {
         this._loadNamedPreset(p.name);
       });

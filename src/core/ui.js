@@ -1,6 +1,7 @@
 // ui.js
 import { renderPage, sortFiles, modelFiles, filteredModelFiles, updateFilteredModelFiles, showFullscreen } from './asset_loading.js';
 import { currentFullscreenViewer } from './asset_loading.js';
+import { findAsset, readAssetBlob, uniqueNames } from './asset.js';
 import { debounce, throttle, throttleRAF } from '../utils/debounce.js';
 import { activeFilters } from '../shared/filters.js';
 import { showDAV9000Terminal, destroyDAV9000Terminal, isDAV9000Active, markHadFiles, scheduleTakeover, cancelTakeover, hasTerminalBeenShown } from './dav9000_terminal.js';
@@ -12,7 +13,7 @@ let _itemsPerPage = 20;
 let _loadSubfolders = true;
 let _subfolderDepth = 'all';
 let _currentSort = { field: 'name', direction: 'asc' };
-let _selectedFiles = new Set();
+let _selectedFiles = new Set(); // asset ids
 let _lastSelectedIndex = -1;
 let _searchTerm = '';
 
@@ -961,15 +962,24 @@ export function clearSelection() {
   });
 }
 
+const tileOf = (assetId) => document.querySelector(`.model-tile[data-asset-id="${CSS.escape(assetId)}"]`);
+
+const selectedAssets = (modelFiles) =>
+  Array.from(_selectedFiles, id => findAsset(modelFiles, id)).filter(Boolean);
+
+// Forget selected files that are no longer loaded
+export function pruneSelection(loadedIds) {
+  const kept = new Set([..._selectedFiles].filter(id => loadedIds.has(id)));
+  if (kept.size === _selectedFiles.size) return;
+  _selectedFiles = kept;
+  updateSelectionCount();
+  document.dispatchEvent(new CustomEvent('dave:selection', { detail: { count: kept.size } }));
+}
+
 export function saveSelection(modelFiles) {
   if (_selectedFiles.size === 0) return;
 
-  const content = Array.from(_selectedFiles)
-    .map(fileName => {
-      const model = modelFiles.find(m => m.name === fileName);
-      return model ? model.fullPath : fileName;
-    })
-    .join('\n');
+  const content = selectedAssets(modelFiles).map(model => model.fullPath).join('\n');
 
   const blob = new Blob([content], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
@@ -982,25 +992,13 @@ export function saveSelection(modelFiles) {
   URL.revokeObjectURL(url);
 }
 
-async function _getFileBlob(model) {
-  if (model.file) {
-    return new Blob([await model.file.arrayBuffer()]);
-  } else if (model.source === 's3' || model.source === 'gdrive') {
-    const { getFileUrl } = await import('../cloud/CloudStorageProvider.js');
-    const url = await getFileUrl(model);
-    const response = await fetch(url);
-    return response.blob();
-  }
-  return null;
-}
-
 // Hand the current selection to the vendored OpenReel editor
 export async function editSelectionInOpenReel(modelFiles) {
   if (_selectedFiles.size === 0) return;
 
   try {
     const { editSelectionInOpenReel: sendToOpenReel } = await import('./openreel_bridge.js');
-    sendToOpenReel(_selectedFiles, modelFiles);
+    sendToOpenReel(selectedAssets(modelFiles));
   } catch (error) {
     console.error('Failed to load the OpenReel bridge:', error);
   }
@@ -1009,16 +1007,13 @@ export async function editSelectionInOpenReel(modelFiles) {
 export async function downloadSelected(modelFiles) {
   if (_selectedFiles.size === 0) return;
 
-  const selected = Array.from(_selectedFiles)
-    .map(fileName => modelFiles.find(m => m.name === fileName))
-    .filter(Boolean);
+  const selected = selectedAssets(modelFiles);
 
   if (selected.length === 1) {
     // Single file — download directly
     const model = selected[0];
     try {
-      const blob = await _getFileBlob(model);
-      if (!blob) return;
+      const blob = await readAssetBlob(model);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1044,13 +1039,20 @@ export async function downloadSelected(modelFiles) {
     }
 
     const zip = new JSZip();
-    for (const model of selected) {
+    const names = uniqueNames(selected);
+    const missing = [];
+    for (const [i, model] of selected.entries()) {
       try {
-        const blob = await _getFileBlob(model);
-        if (blob) zip.file(model.name, blob);
+        zip.file(names[i], await readAssetBlob(model));
       } catch (error) {
         console.error(`Error adding ${model.name} to zip:`, error);
+        missing.push(model.name);
       }
+    }
+    if (missing.length > 0) {
+      window.errorHandler?.showNotification(
+        `Could not read ${missing.length} of ${selected.length} files: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '...' : ''}`, 'error');
+      if (missing.length === selected.length) return;
     }
 
     const zipBlob = await zip.generateAsync({ type: 'blob' });
@@ -1069,15 +1071,15 @@ export async function downloadSelected(modelFiles) {
 }
 
 // Selection management function for UI interaction
-export function toggleSelectionUI(fileName, index = -1) {
-  const isSelected = _selectedFiles.has(fileName);
-  const tile = document.querySelector(`.model-tile[data-model-name="${fileName}"]`);
+export function toggleSelectionUI(assetId, index = -1) {
+  const isSelected = _selectedFiles.has(assetId);
+  const tile = tileOf(assetId);
 
   if (isSelected) {
-    _selectedFiles.delete(fileName);
+    _selectedFiles.delete(assetId);
     tile?.classList.remove('selected');
   } else {
-    _selectedFiles.add(fileName);
+    _selectedFiles.add(assetId);
     tile?.classList.add('selected');
   }
   if (index >= 0) _lastSelectedIndex = index;
@@ -1098,10 +1100,9 @@ export function selectRangeUI(files, fromIndex, toIndex) {
   for (let i = start; i <= end; i++) {
     const model = files[i];
     if (!model) continue;
-    if (!_selectedFiles.has(model.name)) {
-      _selectedFiles.add(model.name);
-      const tile = document.querySelector(`.model-tile[data-model-name="${model.name}"]`);
-      tile?.classList.add('selected');
+    if (!_selectedFiles.has(model.id)) {
+      _selectedFiles.add(model.id);
+      tileOf(model.id)?.classList.add('selected');
     }
   }
   _lastSelectedIndex = toIndex;
@@ -1143,7 +1144,7 @@ function navigateFullscreen(direction) {
     currentFullscreenViewer.imageViewer.navigate(direction);
     return;
   }
-  const currentIndex = filteredModelFiles.findIndex(file => file.name === currentFullscreenViewer?.fileName);
+  const currentIndex = filteredModelFiles.findIndex(file => file.id === currentFullscreenViewer?.assetId);
   if (currentIndex === -1) return;
 
   // Simply move to the next/previous item in the filtered files array
@@ -1274,7 +1275,7 @@ function applyCustomFontText() {
   }
 
   // Update the specific tile's preview
-  const currentTileTextContainer = document.querySelector(`.model-tile[data-model-name="${currentFontTileModel.name}"] .font-preview div`);
+  const currentTileTextContainer = tileOf(currentFontTileModel.id)?.querySelector('.font-preview div');
   if (currentTileTextContainer) {
     currentTileTextContainer.textContent = newText || "The quick brown fox jumps over the lazy dog"; // Fallback if empty
     if (currentFontTileFontId) {
@@ -1287,8 +1288,7 @@ function applyCustomFontText() {
   if (saveAsDefaultTextCheckbox.checked) {
     document.querySelectorAll('.model-tile[data-model-type="font"]').forEach(fontTile => {
       const textContainer = fontTile.querySelector('.font-preview div');
-      const modelName = fontTile.dataset.modelName;
-      if (textContainer && modelName !== currentFontTileModel.name) { // Don't re-update the current tile
+      if (textContainer && fontTile.dataset.assetId !== currentFontTileModel.id) { // Don't re-update the current tile
         textContainer.textContent = newText || "The quick brown fox jumps over the lazy dog";
       }
     });
@@ -1298,8 +1298,7 @@ function applyCustomFontText() {
   if (saveAsDefaultSizeCheckbox && saveAsDefaultSizeCheckbox.checked) {
     document.querySelectorAll('.model-tile[data-model-type="font"]').forEach(fontTile => {
       const textContainer = fontTile.querySelector('.font-preview div');
-      const modelName = fontTile.dataset.modelName;
-      if (textContainer && modelName !== currentFontTileModel.name) { // Don't re-update the current tile
+      if (textContainer && fontTile.dataset.assetId !== currentFontTileModel.id) { // Don't re-update the current tile
         textContainer.style.fontSize = `${newFontSize}px`;
       }
     });
@@ -1310,7 +1309,7 @@ function applyCustomFontText() {
     const fullscreenTextElement = document.querySelector('#fullscreenViewer .fullscreen-font-display p');
     if (fullscreenTextElement) {
       // Apply text changes
-      if (saveAsDefaultTextCheckbox.checked || currentFullscreenViewer.fileName === currentFontTileModel.name) {
+      if (saveAsDefaultTextCheckbox.checked || currentFullscreenViewer.assetId === currentFontTileModel.id) {
         fullscreenTextElement.textContent = newText || "The quick brown fox jumps over the lazy dog. 0123456789";
         // Re-apply font family in case it's needed, though it should persist
         if (currentFullscreenViewer.fontId) {
@@ -1320,7 +1319,7 @@ function applyCustomFontText() {
 
       // Apply font size changes
       if ((saveAsDefaultSizeCheckbox && saveAsDefaultSizeCheckbox.checked) ||
-          currentFullscreenViewer.fileName === currentFontTileModel.name) {
+          currentFullscreenViewer.assetId === currentFontTileModel.id) {
         fullscreenTextElement.style.fontSize = `${newFontSize}px`;
         // Update the fullscreen slider if visible
         const fullscreenSizeSlider = document.getElementById('fullscreenFontSizeSlider');
@@ -1680,9 +1679,9 @@ export function showWelcomeMessage() {
 export function selectAllFiles() {
   const tiles = document.querySelectorAll('.model-tile');
   tiles.forEach(tile => {
-    const fileName = tile.dataset.modelName;
-    if (fileName && !_selectedFiles.has(fileName)) {
-      _selectedFiles.add(fileName);
+    const { assetId } = tile.dataset;
+    if (assetId && !_selectedFiles.has(assetId)) {
+      _selectedFiles.add(assetId);
       tile.classList.add('selected');
     }
   });

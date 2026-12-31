@@ -20,6 +20,7 @@ import {
   getSubfolderDepth,
   getCurrentSort,
   getSelectedFiles,
+  pruneSelection,
   setCurrentPage,
   setItemsPerPage,
   setLoadSubfolders,
@@ -34,6 +35,8 @@ import {
   openCustomTextModal,
   showWelcomeMessage
 } from './ui.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
+import { assignAssetIds, resolveAssetUrl } from './asset.js';
 
 // --- Lazy loaders for Three.js-dependent modules ---
 // These are loaded on-demand when 3D content is first encountered,
@@ -148,7 +151,7 @@ const tileObserver = new IntersectionObserver((entries, observer) => {
         const cleanupTimeout = setTimeout(() => {
         // Revoke blob URL if it exists (only for local files, cloud files don't have blob URLs)
         if (model.blobUrl && !model.source) {
-          memoryManager.revokeBlobUrl(model.fullPath || model.name);
+          memoryManager.revokeBlobUrl(model.id);
           model.blobUrl = null;
           model.blobData = null; // Clear blob data as well
           console.log(`Revoked blobUrl for out-of-view tile: ${model.name}`);
@@ -363,6 +366,19 @@ function sortFiles() {
 }
 
 
+// The only way to change which files are loaded: gives every file its id and
+// forgets selections of files that are gone.
+function setModelFiles(files, { append = false } = {}) {
+  assignAssetIds(files);
+  if (append) {
+    const incoming = new Set(files.map(file => file.id));
+    files = [...modelFiles.filter(file => !incoming.has(file.id)), ...files];
+  }
+  modelFiles = [...files].sort((a, b) => a.name.localeCompare(b.name));
+  pruneSelection(new Set(modelFiles.map(file => file.id)));
+  document.dispatchEvent(new CustomEvent('dave:filesReplaced'));
+}
+
 // Filter management - Updates displayed assets based on active file type filters and search
 function updateFilteredModelFiles() {
   const previousLength = filteredModelFiles.length;
@@ -440,8 +456,7 @@ async function handleFolderPick(dirHandle, basePath) {
             // Potentially show a summary of errors or a general warning.
             // For now, we proceed to render what was found.
         }
-        modelFiles = newModelFiles;
-        modelFiles.sort((a, b) => a.name.localeCompare(b.name));
+        setModelFiles(newModelFiles);
         updateFilteredModelFiles();
         setCurrentPage(0);
         updatePagination(Math.ceil(filteredModelFiles.length / getItemsPerPage()));
@@ -471,13 +486,13 @@ async function handleFolderPick(dirHandle, basePath) {
 
     worker.onerror = (error) => {
       console.error("Critical error in folder scanner worker:", error);
-      viewerContainer.innerHTML = `<div class='error-message'>Critical worker error: ${error.message}. Please try again or check console.</div>`;
+      viewerContainer.innerHTML = `<div class='error-message'>Critical worker error: ${escapeHtml(error.message)}. Please try again or check console.</div>`;
       worker.terminate();
     };
 
   } catch (error) {
     console.error("Error initializing folder scan with worker:", error);
-    viewerContainer.innerHTML = `<div class='error-message'>Error setting up folder scan: ${error.message}</div>`;
+    viewerContainer.innerHTML = `<div class='error-message'>Error setting up folder scan: ${escapeHtml(error.message)}</div>`;
     // alert(`Error: ${error.message}\n\nFailed to access folder contents. Ensure you have permission.`);
   }
 }
@@ -517,19 +532,15 @@ async function loadTileContent(tile) {
 
   try {
     // Get file URL - local files use blob URLs, cloud files use signed/proxy URLs
-    let fileUrl;
-    let isCloudFile = false;
-    if (model.remoteUrl) {
-      fileUrl = model.remoteUrl;
-    } else if (model.file) {
+    const { url: fileUrl, release } = await resolveAssetUrl(model);
+    // Sorting or paging may have replaced this tile meanwhile. Registering its URL
+    // now would revoke the one the visible tile uses.
+    if (!tile.isConnected) { release(); return; }
+    if (fileUrl.startsWith('blob:')) {
       // Track the URL so tile teardown (renderPage / out-of-view cleanup) revokes it;
       // registerBlobUrl also revokes any URL left over from a previous render of this model.
-      fileUrl = URL.createObjectURL(model.file);
-      model.blobUrl = fileUrl;
-      memoryManager.registerBlobUrl(model.fullPath || model.name, fileUrl);
-    } else if (model.source === 's3' || model.source === 'gdrive') {
-      fileUrl = await CloudStorage.getFileUrl(model);
-      isCloudFile = true;
+      if (model.file) model.blobUrl = fileUrl;
+      memoryManager.registerBlobUrl(model.id, fileUrl);
     }
 
     // Check if we should use the new asset handler system
@@ -781,7 +792,7 @@ async function loadTileContent(tile) {
       const otherTile = document.createElement("div");
       otherTile.className = "other-tile";
       const ext = model.name.split('.').pop().toUpperCase();
-      otherTile.innerHTML = `<i class="fa fa-file"></i><span class="other-ext">.${ext}</span>`;
+      otherTile.innerHTML = `<i class="fa fa-file"></i><span class="other-ext">.${escapeHtml(ext)}</span>`;
       placeholder.replaceWith(otherTile);
     }
   } catch (error) {
@@ -813,9 +824,10 @@ function renderPage(pageIndex) {
 
   pageItems.forEach((model, tileIndex) => {
     const tile = document.createElement("div");
-    tile.className = "model-tile" + (selectedFiles.has(model.name) ? " selected" : "");
+    tile.className = "model-tile" + (selectedFiles.has(model.id) ? " selected" : "");
     tile.dataset.modelType = model.type;
     tile.dataset.modelName = model.name;
+    tile.dataset.assetId = model.id;
 
     const selectionIndicator = document.createElement('div');
     selectionIndicator.className = 'selection-indicator';
@@ -838,7 +850,7 @@ function renderPage(pageIndex) {
         if (e.shiftKey && lastIndex >= 0) {
           selectRangeUI(filteredModelFiles, lastIndex, globalIndex);
         } else {
-          toggleSelectionUI(model.name, globalIndex);
+          toggleSelectionUI(model.id, globalIndex);
         }
       }
     });
@@ -950,7 +962,8 @@ async function showFullscreen(model) {
 
         currentFullscreenViewer = {
           ...cleanupInfo,
-          fileName: model.name
+          fileName: model.name,
+          assetId: model.id
         };
         return;
       }
@@ -962,20 +975,23 @@ async function showFullscreen(model) {
 
   // Legacy fullscreen handling
   let fileUrl;
-  let needsCleanup = false;
+  let releaseFile = () => {};
+
+  // From here until the viewer is ready, this stands in for it. Closing it, or
+  // opening another file, makes a slow file give up instead of taking over later.
+  const opening = {
+    fileName: model.name,
+    assetId: model.id,
+    asset: model,
+    closed: false,
+    cleanup() { this.closed = true; }
+  };
+  currentFullscreenViewer = opening;
+  const isCurrent = () => currentFullscreenViewer === opening && !opening.closed;
 
   try {
-    // Get file URL - remote, local, or cloud
-    if (model.remoteUrl) {
-      fileUrl = model.remoteUrl;
-      needsCleanup = false;
-    } else if (model.file) {
-      fileUrl = URL.createObjectURL(model.file);
-      needsCleanup = true;
-    } else if (model.source === 's3' || model.source === 'gdrive') {
-      fileUrl = await CloudStorage.getFileUrl(model);
-      needsCleanup = false;
-    }
+    ({ url: fileUrl, release: releaseFile } = await resolveAssetUrl(model));
+    if (!isCurrent()) { releaseFile(); return; }
 
     // Now process based on file type
     if (model.subtype === "glb") {
@@ -985,6 +1001,7 @@ async function showFullscreen(model) {
         script.src = 'https://unpkg.com/@google/model-viewer@3.5.0/dist/model-viewer.min.js';
         document.head.appendChild(script);
         await new Promise(resolve => script.onload = resolve);
+        if (!isCurrent()) { releaseFile(); return; }
       }
 
       const mv = document.createElement("model-viewer");
@@ -1004,16 +1021,19 @@ async function showFullscreen(model) {
         getGLBInspectorAdapter(),
         getModelInspectorPanel()
       ]);
+      if (!isCurrent()) { releaseFile(); return; }
       const glbAdapter = new GLBInspectorAdapter(mv);
       const glbInspector = new ModelInspectorPanel(glbAdapter);
 
       currentFullscreenViewer = {
         fileName: model.name,
+        assetId: model.id,
+        asset: model,
         inspector: glbInspector,
         cleanup: () => {
           glbInspector.dispose();
           glbAdapter.dispose();
-          if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+          releaseFile();
         }
       };
 
@@ -1027,6 +1047,7 @@ async function showFullscreen(model) {
       fullscreenViewer.style.display = 'block';
 
       const FBXViewer = await getFBXViewer();
+      if (!isCurrent()) { releaseFile(); return; }
       const viewer = new FBXViewer(container, { enableZoom: true }); // Enable zoom in fullscreen
       memoryManager.registerFbxViewer(viewer);
 
@@ -1035,12 +1056,14 @@ async function showFullscreen(model) {
         console.error(`Failed to load FBX file ${model.name} in fullscreen:`, error);
         errorHandler.reportAssetError('fbx', model.name, error);
 
+        if (!container.isConnected) return memoryManager.disposeFbxViewer(viewer);
+
         // Show error in fullscreen
         fullscreenViewer.innerHTML = `
           <div class="fullscreen-error">
             <i class="fa fa-exclamation-triangle fa-2x"></i><br>
             Error loading FBX file<br>
-            <small>${error.message || 'Unknown error'}</small>
+            <small>${escapeHtml(error.message || 'Unknown error')}</small>
           </div>
         `;
 
@@ -1055,6 +1078,7 @@ async function showFullscreen(model) {
         getFBXInspectorAdapter(),
         getModelInspectorPanel()
       ]);
+      if (!isCurrent()) { memoryManager.disposeFbxViewer(viewer); releaseFile(); return; }
       const fbxAdapter = new FBXInspectorAdapter(viewer);
       const inspector = new ModelInspectorPanel(fbxAdapter);
 
@@ -1066,11 +1090,11 @@ async function showFullscreen(model) {
           inspector.dispose();
           fbxAdapter.dispose();
           memoryManager.disposeFbxViewer(viewer);
-          if (needsCleanup && fileUrl) {
-            URL.revokeObjectURL(fileUrl);
-          }
+          releaseFile();
         },
-        fileName: model.name
+        fileName: model.name,
+        assetId: model.id,
+        asset: model
       };
 
     } else if (model.type === "video") {
@@ -1079,17 +1103,21 @@ async function showFullscreen(model) {
       fullscreenVideo.style.display = 'none';
 
       const { videoEditor } = await import('../viewers/video_editor.js');
-      await videoEditor.open(model, fileUrl);
+      if (!isCurrent()) { releaseFile(); return; }
+      const ready = videoEditor.open(model, fileUrl);
 
       currentFullscreenViewer = {
         type: 'video',
         fileName: model.name,
+        assetId: model.id,
+        asset: model,
         videoEditor,
         cleanup: () => {
           videoEditor.close();
-          if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+          releaseFile();
         }
       };
+      await ready;
 
     } else if (model.type === "image") {
       fullscreenViewer.style.display = 'block';
@@ -1097,22 +1125,26 @@ async function showFullscreen(model) {
 
       // Use the new image viewer module
       const { imageViewer } = await import('../viewers/image_viewer.js');
+      if (!isCurrent()) { releaseFile(); return; }
       const imageFiles = filteredModelFiles.filter(f => f.type === 'image');
-      const imageIndex = imageFiles.findIndex(f => f.name === model.name);
-      await imageViewer.open(model, fileUrl, imageFiles, imageIndex);
+      const imageIndex = imageFiles.findIndex(f => f.id === model.id);
+      const ready = imageViewer.open(model, fileUrl, imageFiles, imageIndex);
 
       currentFullscreenViewer = {
         type: 'image',
         element: imageViewer.img,
         fileName: model.name,
+        assetId: model.id,
+        asset: model,
         imageViewer,
         cleanup: () => {
           imageViewer.close();
-          if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+          releaseFile();
         }
       };
       // Store external ref so imageViewer navigation can update fileName
       window._ivExternalRef = currentFullscreenViewer;
+      await ready;
 
     } else if (model.type === "audio") {
       fullscreenViewer.style.display = 'block';
@@ -1144,10 +1176,12 @@ async function showFullscreen(model) {
         type: 'audio',
         element: audioElem,
         fileName: model.name,
+        assetId: model.id,
+        asset: model,
         cleanup: () => {
           audioElem.pause();
           audioElem.currentTime = 0;
-          if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+          releaseFile();
         }
       };
     } else if (model.type === "font") {
@@ -1166,6 +1200,7 @@ async function showFullscreen(model) {
 
       try {
         await loadFont(fileUrl, fontId);
+        if (!isCurrent()) { releaseFile(); return; }
 
         // Get the saved font size or use a larger default for fullscreen
         const savedFontSize = localStorage.getItem(`fontSize_${model.name}`) || localStorage.getItem('defaultFontSize') || '40';
@@ -1196,6 +1231,8 @@ async function showFullscreen(model) {
         currentFullscreenViewer = {
           type: 'font',
           fileName: model.name,
+          assetId: model.id,
+        asset: model,
           fontId: fontId, // Store fontId for potential cleanup if needed
           cleanup: () => {
             // Hide the font size control when exiting fullscreen
@@ -1206,11 +1243,12 @@ async function showFullscreen(model) {
 
             // Optional: remove font from document.fonts if it causes issues
             // document.fonts.delete(fontId);
-            if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+            releaseFile();
           }
         };
       } catch (fontLoadError) {
         console.error(`Error loading font ${model.name} for fullscreen:`, fontLoadError);
+        if (!isCurrent()) { releaseFile(); return; }
         fullscreenViewer.innerHTML = `<div class="fullscreen-error"><i class="fa fa-exclamation-triangle fa-2x"></i><br>Error loading font</div>`;
       }
     } else if (model.type === "text" || model.type === "ai") {
@@ -1218,17 +1256,21 @@ async function showFullscreen(model) {
       fullscreenVideo.style.display = 'none';
 
       try {
-        const result = await textHandler.loadFullscreen(model, fullscreenViewer);
+        const result = await textHandler.loadFullscreen(model, fullscreenViewer, { isCurrent });
+        if (!isCurrent()) { releaseFile(); return; }
         currentFullscreenViewer = {
           type: 'text',
           fileName: model.name,
+          assetId: model.id,
+        asset: model,
           cleanup: () => {
             if (result && result.cleanup) result.cleanup();
-            if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+            releaseFile();
           }
         };
       } catch (textError) {
         console.error(`Error loading text file ${model.name} for fullscreen:`, textError);
+        if (!isCurrent()) { releaseFile(); return; }
         fullscreenViewer.innerHTML = `<div class="fullscreen-error"><i class="fa fa-exclamation-triangle fa-2x"></i><br>Error loading text file</div>`;
       }
     } else {
@@ -1237,20 +1279,24 @@ async function showFullscreen(model) {
       const ext = model.name.split('.').pop().toUpperCase();
       const otherContainer = document.createElement("div");
       otherContainer.className = "fullscreen-other";
-      otherContainer.innerHTML = `<i class="fa fa-file fa-4x"></i><span class="fullscreen-other-ext">.${ext}</span><span class="fullscreen-other-hint">No preview available for this file type</span>`;
+      otherContainer.innerHTML = `<i class="fa fa-file fa-4x"></i><span class="fullscreen-other-ext">.${escapeHtml(ext)}</span><span class="fullscreen-other-hint">No preview available for this file type</span>`;
       fullscreenViewer.innerHTML = "";
       fullscreenViewer.appendChild(otherContainer);
       currentFullscreenViewer = {
         type: 'other',
         fileName: model.name,
+        assetId: model.id,
+        asset: model,
         cleanup: () => {
-          if (needsCleanup && fileUrl) URL.revokeObjectURL(fileUrl);
+          releaseFile();
         }
       };
     }
   } catch (error) {
     console.error("Error in showFullscreen:", error);
-    fullscreenViewer.innerHTML = `<div class="fullscreen-error"><i class="fa fa-exclamation-triangle fa-2x"></i><br>Error: ${error.message}</div>`;
+    // The error may belong to a file the user has already left
+    if (currentFullscreenViewer?.asset !== model || opening.closed) { releaseFile(); return; }
+    fullscreenViewer.innerHTML = `<div class="fullscreen-error"><i class="fa fa-exclamation-triangle fa-2x"></i><br>Error: ${escapeHtml(error.message)}</div>`;
   }
 }
 
@@ -1423,10 +1469,9 @@ if (folderPickerButton && !document.getElementById('sourceDropdown')) {
 
 // Listen for cloud files loaded from CloudBrowserModal or URL parsing
 window.addEventListener('cloudFilesLoaded', (event) => {
-  const { files, context } = event.detail;
+  const { files, context, append = false } = event.detail;
   memoryManager.disposeAllFbxViewers();
-  modelFiles = files;
-  modelFiles.sort((a, b) => a.name.localeCompare(b.name));
+  setModelFiles(files, { append });
   updateFilteredModelFiles();
   setCurrentPage(0);
   updatePagination(Math.ceil(filteredModelFiles.length / getItemsPerPage()));
@@ -1641,7 +1686,7 @@ async function handleDrop(e) {
       console.log("Number of dropped files:", droppedFiles.length);
 
       // Clear existing files
-      modelFiles = [];
+      const newFiles = [];
       viewerContainer.innerHTML = "";
 
       // Process each dropped file
@@ -1658,7 +1703,7 @@ async function handleDrop(e) {
 
         if (typeInfo) {
           console.log("Adding file:", file.name, "as type:", typeInfo.type, "subtype:", typeInfo.subtype);
-          modelFiles.push({
+          newFiles.push({
             name: file.name,
             file,
             type: typeInfo.type,
@@ -1668,11 +1713,11 @@ async function handleDrop(e) {
         }
       }
 
+      setModelFiles(newFiles);
       console.log("Total files added:", modelFiles.length);
 
       if (modelFiles.length > 0) {
-        // Sort and display files
-        modelFiles.sort((a, b) => a.name.localeCompare(b.name));
+        // Display files
         updateFilteredModelFiles();
         setCurrentPage(0);
         updatePagination(Math.ceil(filteredModelFiles.length / getItemsPerPage()));
